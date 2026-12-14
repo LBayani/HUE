@@ -76,3 +76,20 @@ fn edid_parse() {
     let e = parse_edid(&b).unwrap();
     assert_eq!(e.mfg, "AUS"); assert_eq!(e.name, "PA279CRV"); assert_eq!(e.w_cm, 60);
 }
+
+#[test]
+fn synthetic_reference_works_for_matching() {
+    let reference = synth_reference(&patchset("standard"), 120.0);
+    let w = reference.iter().find(|m| m.rgb == [255; 3]).unwrap().xyz;
+    assert!((w[1] - 120.0).abs() < 1e-6 && (cct(xyz_to_xy(w)) - 6504.0).abs() < 30.0);
+    let tgt = VDisplay::sample(0);
+    let mut s = VSensor::aged(); s.err = ID;
+    let ramp = gray_ramp(11);
+    let native = Model::build(&measure(&tgt, &mut s, &ramp, &vcgt_identity(), &ID), &|_, v| v).unwrap();
+    let sh = white_shift(w, 0.0, 0.0);
+    let sc = lum_scale(&native, w, &sh);
+    let mut v = compute_vcgt(&reference, &native, sc, &sh);
+    for _ in 0..2 { let cur = v; let m = Model::build(&measure(&tgt, &mut s, &ramp, &cur, &ID), &|ch, x| vcgt_at(&cur, ch, x)).unwrap(); v = compute_vcgt(&reference, &m, sc, &sh); }
+    let ver = verify(&reference, &measure(&tgt, &mut s, &patchset("verify"), &v, &ID), sc);
+    assert!(ver.gray_mean < 1.0 && ver.white_de < 1.0, "gray {} white {}", ver.gray_mean, ver.white_de);
+}

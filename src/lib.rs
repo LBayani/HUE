@@ -5,6 +5,7 @@ pub mod fit;
 pub mod report;
 pub mod sensor;
 pub mod sim;
+pub mod web;
 #[cfg(windows)]
 pub mod win;
 #[cfg(windows)]

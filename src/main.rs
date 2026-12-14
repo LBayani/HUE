@@ -34,9 +34,9 @@ struct SensorCorr { #[serde(default)] per_patch: Vec<([u8; 3], f64, f64, f64)>, 
 #[derive(Serialize, Deserialize, Clone, Default)]
 struct Target { vcgt: Vec<Vec<u16>>, backup: Vec<Vec<u16>>, scale: f64, ramp_meas: Vec<Meas>, ramp_vcgt: Vec<Vec<u16>>, warm: f64, tint: f64, verdict: Option<Verdict>, icc: String, date: u64 }
 #[derive(Serialize, Deserialize, Clone)]
-struct Store { #[serde(default)] winpos: HashMap<String, [f32; 2]>, #[serde(default)] bright: Bright, #[serde(default)] precise: bool, #[serde(default)] win: HashMap<String, [f32; 2]>, sensor: Option<SensorCorr>, reference: Vec<Meas>, ref_id: String, ref_date: u64, passport: String, targets: HashMap<String, Target>, patch_mm: f64, delay_ms: u64, primaries: String, iters: usize }
+struct Store { #[serde(default)] synth_ref: bool, #[serde(default)] synth_nits: f64, #[serde(default)] winpos: HashMap<String, [f32; 2]>, #[serde(default)] bright: Bright, #[serde(default)] precise: bool, #[serde(default)] win: HashMap<String, [f32; 2]>, sensor: Option<SensorCorr>, reference: Vec<Meas>, ref_id: String, ref_date: u64, passport: String, targets: HashMap<String, Target>, patch_mm: f64, delay_ms: u64, primaries: String, iters: usize }
 impl Default for Store {
-    fn default() -> Self { Store { winpos: HashMap::new(), bright: Bright::default(), precise: false, win: HashMap::new(), sensor: None, reference: vec![], ref_id: String::new(), ref_date: 0, targets: HashMap::new(), patch_mm: 140.0, delay_ms: 150, primaries: "sRGB".into(), iters: 3,
+    fn default() -> Self { Store { synth_ref: false, synth_nits: 120.0, winpos: HashMap::new(), bright: Bright::default(), precise: false, win: HashMap::new(), sensor: None, reference: vec![], ref_id: String::new(), ref_date: 0, targets: HashMap::new(), patch_mm: 140.0, delay_ms: 150, primaries: "sRGB".into(), iters: 3,
         passport: "PA279CRV: Preset sRGB, яркость 50, контраст 80, 6500K, Gamma 2.2, вход Full, Gain не трогать".into() } }
 }
 impl Store {
@@ -70,15 +70,25 @@ impl Ramps {
     }
 }
 
-struct Ctx { total: usize, done: usize, armed: bool, sh: Arc<Mutex<Sh>>, sensor: Box<dyn Sensor>, ramps: Ramps, rig: Option<Arc<Mutex<Rig>>>, ui: egui::Context, delay: u64 }
+struct Ctx { web: Option<Arc<Mutex<hue::web::WebState>>>, total: usize, done: usize, armed: bool, sh: Arc<Mutex<Sh>>, sensor: Box<dyn Sensor>, ramps: Ramps, rig: Option<Arc<Mutex<Rig>>>, ui: egui::Context, delay: u64 }
 impl Ctx {
     fn show(&self, items: Vec<(usize, [u8; 3])>) {
         if let Some(r) = &self.rig { r.lock().unwrap().shown = items.last().copied() }
+        if let Some(w) = &self.web { w.lock().unwrap().set(items.iter().find(|x| x.0 == WEB).map(|x| x.1)) }
         self.sh.lock().unwrap().patches = items;
         self.ui.request_repaint();
     }
     /// Ждём, пока окно реально нарисует новый цвет, затем короткая пауза на отклик матрицы.
     fn wait_drawn(&self, mon: usize, rgb: [u8; 3]) {
+        if mon == WEB {
+            // ждём подтверждения от страницы, что кадр нарисован, + запас на экран телефона
+            if let Some(w) = &self.web {
+                let t = Instant::now();
+                loop { let s = w.lock().unwrap(); if s.acked >= s.seq || t.elapsed() > Duration::from_secs(3) { break } drop(s); std::thread::sleep(Duration::from_millis(10)) }
+            }
+            std::thread::sleep(Duration::from_millis(self.delay + 150));
+            return;
+        }
         if self.rig.is_none() {
             let t = Instant::now();
             while self.sh.lock().unwrap().drawn != Some((mon, rgb)) && t.elapsed() < Duration::from_millis(1500) { std::thread::sleep(Duration::from_millis(5)) }
@@ -143,18 +153,22 @@ impl Ctx {
     }
 }
 
+/// Псевдо-«монитор»: экран телефона/Mac через веб-страницу.
+const WEB: usize = usize::MAX;
 const I3: M3 = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
 
 // ---------- рабочие операции (выполняются в фоне) ----------
 fn do_sensor_cal(c: &mut Ctx, st: &Arc<Mutex<Store>>, ri: usize, rid: &str) -> Result<String> {
-    let prim = st.lock().unwrap().prim();
+    // экран Apple в Safari: цвета страницы — sRGB с управлением цветом
+    let prim = if ri == WEB { SRGB } else { st.lock().unwrap().prim() };
     let m = c.run_x(ri, &patchset("sensorcal"), &I3, "Проверяю датчик",
         &|rgb, done| done.iter().find(|x| x.rgb == [255; 3]).map(|w| truth_xyz(rgb, prim, 2.16, w.raw[1])))?;
     let f = sensor_calibration(&m, prim).ok_or(anyhow!("не хватает патчей"))?;
     let mut s = st.lock().unwrap();
     s.sensor = Some(SensorCorr { per_patch: f.per_patch.clone(), m: f.m, date: now(), ref_id: rid.into(), de_before: f.de_before, de_after: f.de_after, gamma: f.gamma, mode: s.primaries.clone() });
     let mut w = String::new();
-    if (f.gamma - 2.16).abs() > 0.1 { w += " Внимание: похоже, настройки ASUS изменились (проверьте режим sRGB)." }
+    if ri != WEB && (f.gamma - 2.16).abs() > 0.1 { w += " Внимание: похоже, настройки ASUS изменились (проверьте режим sRGB)." }
+    if ri == WEB && f.de_after > 2.0 { w += " Внимание: большой остаток — проверьте, что True Tone и Night Shift выключены." }
     Ok(format!("ошибка датчика {:.1} → {:.1}.{w}", f.de_before, f.de_after))
 }
 fn do_reference(c: &mut Ctx, st: &Arc<Mutex<Store>>, ri: usize, rid: &str) -> Result<String> {
@@ -162,7 +176,7 @@ fn do_reference(c: &mut Ctx, st: &Arc<Mutex<Store>>, ri: usize, rid: &str) -> Re
     let m = c.run(ri, &patchset("standard"), &corr, "Запоминаю цвета эталона")?;
     let w = m.iter().find(|x| x.rgb == [255; 3]).unwrap().xyz;
     let mut s = st.lock().unwrap();
-    s.reference = m; s.ref_id = rid.into(); s.ref_date = now();
+    s.reference = m; s.ref_id = rid.into(); s.ref_date = now(); s.synth_ref = false;
     Ok(format!("яркость белого {:.0} кд/м²", w[1]))
 }
 fn do_match(c: &mut Ctx, st: &Arc<Mutex<Store>>, ti: usize, tm: &Mon, rname: &str) -> Result<String> {
@@ -242,6 +256,7 @@ struct App {
     store: Arc<Mutex<Store>>, sh: Arc<Mutex<Sh>>, mons: Vec<Mon>, refi: usize, targets: Vec<bool>, cur: usize, step: usize,
     kind: SensorKind, sensor: Arc<Mutex<Option<Box<dyn Sensor>>>>, sensor_name: String, sensor_ok: bool, rig: Option<Arc<Mutex<Rig>>>,
     started: Instant, identify: Option<Instant>, visual: bool, live: bool,
+    web: Option<hue::web::Web>,
     bs: Arc<Mutex<BState>>, running: Arc<std::sync::atomic::AtomicBool>, hk_tid: u32,
     /// Геометрия окон патчей, зафиксированная при открытии: [x, y, w, h] — чтобы не дёргать окно каждый кадр.
     vp: HashMap<usize, [f32; 4]>,
@@ -256,7 +271,7 @@ impl App {
         let n = mons.len();
         let mut a = App { store: Arc::new(Mutex::new(store)), sh: Default::default(), targets: (0..n).map(|i| i != refi).collect(), mons, refi, cur: 0, step: 0,
             kind: if cfg!(windows) { SensorKind::Huey } else { SensorKind::Mock }, sensor: Default::default(), sensor_name: String::new(), sensor_ok: false, rig: None,
-            started: Instant::now(), identify: None, visual: false, live: false, bs: Default::default(), running: Default::default(), hk_tid: 0, vp: HashMap::new(), #[cfg(windows)] tray: None, frame: 0, hide_pending: false };
+            started: Instant::now(), identify: None, visual: false, live: false, web: None, bs: Default::default(), running: Default::default(), hk_tid: 0, vp: HashMap::new(), #[cfg(windows)] tray: None, frame: 0, hide_pending: false };
         a.cur = (0..n).find(|&i| a.targets[i]).unwrap_or(0);
         a.connect();
         for (i, m) in a.mons.iter().enumerate() { a.store.lock().unwrap().bright.mons.entry(m.id.clone()).or_insert(MonBright { managed: i != a.refi, ..Default::default() }); }
@@ -295,7 +310,7 @@ impl App {
         let (sh, slot, store) = (self.sh.clone(), self.sensor.clone(), self.store.clone());
         let mut sensor = sensor;
         sensor.set_integration(if store.lock().unwrap().precise { 1.0 } else { 0.2 });
-        let mut c = Ctx { total: 0, done: 0, armed: false, sh: sh.clone(), sensor, ramps: self.ramps(), rig: self.rig.clone(), ui: ui.clone(), delay: store.lock().unwrap().delay_ms };
+        let mut c = Ctx { web: self.web.as_ref().map(|w| w.state.clone()), total: 0, done: 0, armed: false, sh: sh.clone(), sensor, ramps: self.ramps(), rig: self.rig.clone(), ui: ui.clone(), delay: store.lock().unwrap().delay_ms };
         std::thread::spawn(move || {
             let r = f(&mut c, &store);
             c.show(vec![]);
@@ -458,16 +473,21 @@ impl App {
                     if let Some((b, a)) = info { ui.label(format!("Ошибка датчика до поправки {b:.1}, после {a:.1} (меньше — лучше)")); }
                     if big(ui, "Далее  ›") { self.step = 2 }
                 }
+                ui.add_space(14.0);
+                ui.separator();
+                self.no_reference_ui(ui, ctx);
                 let rows = self.sh.lock().unwrap().rows.clone();
                 if !rows.is_empty() { ui.collapsing("Подробности измерения", |ui| dev_table(ui, "rows", rows.iter().rev().map(|(c, d, p)| (*c, format!("{d:.2}"), format!("{:+.1}% / {:+.1}% / {:+.1}%", p[0], p[1], p[2]))).collect())); }
             }
             2 => {
                 ui.heading(RichText::new("Подгонка мониторов").size(26.0));
+                let synth = self.store.lock().unwrap().synth_ref;
+                if synth { ui.label(RichText::new("Эталон — стандарт sRGB: подгоняются все мониторы.").color(Color32::GOLD)); }
                 hint(ui, "Нажмите «Подогнать», повесьте датчик на серый квадрат на этом мониторе и нажмите «Пуск». Около 5 минут на монитор.");
                 ui.add_space(10.0);
                 let st = self.store.lock().unwrap().targets.clone();
                 for i in 0..self.mons.len() {
-                    if i == self.refi { continue }
+                    if i == self.refi && !synth { continue }
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(format!("{}. {}", i + 1, self.mons[i].title)).size(18.0));
                         match st.get(&self.mons[i].id).and_then(|t| t.verdict.as_ref()) {
@@ -888,5 +908,77 @@ mod tray {
         }));
         TrayIconBuilder::new().with_icon(Icon::from_rgba(rgba, w, h).ok()?).with_tooltip("HUE — одинаковый цвет и авто-яркость")
             .with_menu(Box::new(menu)).with_menu_on_left_click(false).build().ok()
+    }
+}
+
+// ================= Нет эталонного монитора: экран Apple через веб + стандарт sRGB =================
+fn device_name(agent: &str) -> &'static str {
+    if agent.contains("iPhone") { "iPhone" } else if agent.contains("iPad") { "iPad" } else if agent.contains("Macintosh") { "Mac / iPad" } else if agent.contains("Android") { "Android" } else { "устройство" }
+}
+fn qr(ui: &mut egui::Ui, text: &str, px: f32) {
+    let Ok(code) = qrcode::QrCode::new(text) else { return };
+    let w = code.width();
+    let cols = code.to_colors();
+    let m = px / (w + 8) as f32;
+    let (r, _) = ui.allocate_exact_size(egui::vec2(px, px), egui::Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(r, 4.0, Color32::WHITE);
+    for (i, c) in cols.iter().enumerate() {
+        if *c == qrcode::Color::Dark {
+            let (x, y) = ((i % w) as f32, (i / w) as f32);
+            p.rect_filled(egui::Rect::from_min_size(r.min + egui::vec2((x + 4.0) * m, (y + 4.0) * m), egui::vec2(m + 0.5, m + 0.5)), 0.0, Color32::BLACK);
+        }
+    }
+}
+impl App {
+    fn no_reference_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.collapsing(RichText::new("Нет откалиброванного монитора? Эталон — экран iPhone / iPad / Mac").size(18.0), |ui| {
+            hint(ui, "Шаг А. Калибровка датчика по экрану Apple. У iPhone, iPad и Mac экраны настроены на заводе, а Safari показывает цвета страницы в стандарте sRGB.");
+            if self.web.is_none() {
+                if big(ui, "Включить веб-страницу") {
+                    match hue::web::Web::start(8765).or_else(|_| hue::web::Web::start(0)) {
+                        Ok(w) => self.web = Some(w),
+                        Err(e) => self.sh.lock().unwrap().log(format!("Веб-страница не запустилась: {e}")),
+                    }
+                }
+                ui.label(RichText::new("Windows может спросить разрешение для сети — разрешите для «Частных сетей».").small());
+            }
+            if let Some(w) = &self.web {
+                let urls = w.urls();
+                let (online, agent) = { let s = w.state.lock().unwrap(); (s.online(), s.agent.clone()) };
+                ui.horizontal(|ui| {
+                    if let Some(u) = urls.first() { qr(ui, u, 170.0); }
+                    ui.vertical(|ui| {
+                        hint(ui, "Откройте на устройстве (телефон и ПК в одной Wi-Fi-сети):");
+                        for u in &urls { ui.label(RichText::new(u).size(22.0).strong().color(Color32::LIGHT_BLUE)); }
+                        ui.label("или наведите камеру iPhone на QR-код.");
+                        ui.add_space(6.0);
+                        if online { ui.label(RichText::new(format!("✔ Подключено: {}", device_name(&agent))).size(18.0).color(Color32::LIGHT_GREEN)); }
+                        else { ui.label(RichText::new("Ждём подключения устройства…").size(17.0).color(Color32::GRAY)); }
+                    });
+                });
+                hint(ui, "На устройстве: выключите True Tone, Night Shift и автояркость, яркость ≈ 70–80%. Положите Huey на центр экрана.");
+                if ui.add_enabled(online, egui::Button::new(RichText::new("Калибровать датчик по этому устройству").size(18.0)).fill(Color32::from_rgb(40, 110, 60))).clicked() {
+                    let dev = format!("web:{}", device_name(&agent));
+                    self.job(ctx, "Датчик откалиброван по экрану устройства", move |c, st| do_sensor_cal(c, st, WEB, &dev));
+                }
+                if let Some(sc) = &self.store.lock().unwrap().sensor { if sc.ref_id.starts_with("web:") {
+                    ui.label(format!("Текущая поправка датчика — по {}: ошибка {:.1} → {:.1}", &sc.ref_id[4..], sc.de_before, sc.de_after));
+                } }
+            }
+            ui.add_space(10.0);
+            hint(ui, "Шаг Б. Эталоном для мониторов взять стандарт sRGB (D65, гамма 2.2) — тогда подгоняются все мониторы.");
+            let mut st = self.store.lock().unwrap();
+            ui.add(egui::Slider::new(&mut st.synth_nits, 60.0..=250.0).text("яркость белого, кд/м² (обычно 100–140)"));
+            if ui.button(RichText::new("Использовать стандарт sRGB как эталон").size(17.0)).clicked() {
+                let mut set = patchset("standard");
+                for c in patchset("verify").into_iter().chain(patchset("quick")).chain(gray_ramp(11)).chain(patchset("asus36")) { if !set.contains(&c) { set.push(c) } }
+                let y = st.synth_nits;
+                st.reference = synth_reference(&set, y); st.ref_id = "sRGB".into(); st.ref_date = now(); st.synth_ref = true;
+                st.save();
+                drop(st);
+                self.sh.lock().unwrap().log(format!("✔ Эталон: стандарт sRGB, белый {y:.0} кд/м². Переходите к «Подгонке» — подгоняются все мониторы."));
+            }
+        });
     }
 }

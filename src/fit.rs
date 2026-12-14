@@ -187,3 +187,9 @@ pub fn verify(reference: &[Meas], target: &[Meas], s: f64) -> Verdict {
         rows,
     }
 }
+
+/// Синтетический эталон «идеальный sRGB»: основные sRGB, D65, гамма 2.2, белый yw кд/м², контраст 1000:1.
+pub fn synth_reference(set: &[[u8; 3]], yw: f64) -> Vec<Meas> {
+    let k = xy_to_xyz(D65_XY, yw / 1000.0);
+    set.iter().map(|&rgb| { let t = truth_xyz(rgb, SRGB, 2.2, yw - k[1]); let x = [0, 1, 2].map(|i| t[i] + k[i]); Meas { rgb, raw: x, xyz: x } }).collect()
+}
