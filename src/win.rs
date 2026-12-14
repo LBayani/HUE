@@ -1,0 +1,98 @@
+//! Windows: перечисление мониторов + EDID, гамма-рампы (VCGT), установка ICC.
+use crate::export::{parse_edid, Edid};
+use crate::fit::Vcgt;
+use anyhow::{bail, Result};
+use std::ptr::{null, null_mut};
+use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::Graphics::Gdi::*;
+use windows_sys::Win32::System::Registry::*;
+use windows_sys::Win32::UI::ColorSystem::*;
+const CLASS_MONITOR: u32 = 0x6d6e7472;
+
+#[derive(Clone, Debug, Default)]
+pub struct Monitor { pub dev: String, pub rect: [i32; 4], pub primary: bool, pub device_id: String, pub edid: Option<Edid> }
+impl Monitor {
+    pub fn title(&self) -> String {
+        let e = self.edid.clone().unwrap_or_default();
+        format!("{} {} ({}×{}){}", e.mfg, if e.name.is_empty() { &self.dev } else { &e.name }, self.rect[2] - self.rect[0], self.rect[3] - self.rect[1], if self.primary { " ★" } else { "" })
+    }
+    pub fn id(&self) -> String { self.edid.as_ref().map(|e| e.id()).unwrap_or_else(|| self.dev.replace(['\\', '.'], "")) }
+    /// Пикселей на мм по горизонтали (по EDID), иначе 96 dpi.
+    pub fn px_per_mm(&self) -> f64 {
+        match &self.edid { Some(e) if e.w_cm > 0 => (self.rect[2] - self.rect[0]) as f64 / (e.w_cm as f64 * 10.0), _ => 96.0 / 25.4 }
+    }
+}
+fn w(s: &str) -> Vec<u16> { s.encode_utf16().chain(Some(0)).collect() }
+fn s(b: &[u16]) -> String { String::from_utf16_lossy(&b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())]) }
+
+unsafe extern "system" fn cb(h: HMONITOR, _: HDC, _: *mut RECT, l: LPARAM) -> BOOL {
+    let v = unsafe { &mut *(l as *mut Vec<Monitor>) };
+    let mut mi: MONITORINFOEXW = unsafe { std::mem::zeroed() };
+    mi.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+    if unsafe { GetMonitorInfoW(h, &mut mi as *mut _ as *mut MONITORINFO) } != 0 {
+        let r = mi.monitorInfo.rcMonitor;
+        v.push(Monitor { dev: s(&mi.szDevice), rect: [r.left, r.top, r.right, r.bottom], primary: mi.monitorInfo.dwFlags & 1 != 0, ..Default::default() });
+    }
+    1
+}
+
+fn read_edid(iface: &str) -> Option<Edid> {
+    // \\?\DISPLAY#AUS27A1#5&abc&0&UID4352#{guid} → Enum\DISPLAY\AUS27A1\5&abc&0&UID4352
+    let p: Vec<&str> = iface.split('#').collect();
+    if p.len() < 3 { return None }
+    let key = w(&format!("SYSTEM\\CurrentControlSet\\Enum\\DISPLAY\\{}\\{}\\Device Parameters", p[1], p[2]));
+    unsafe {
+        let mut hk: HKEY = null_mut();
+        if RegOpenKeyExW(HKEY_LOCAL_MACHINE, key.as_ptr(), 0, KEY_READ, &mut hk) != 0 { return None }
+        let mut buf = vec![0u8; 1024];
+        let mut n = buf.len() as u32;
+        let r = RegQueryValueExW(hk, w("EDID").as_ptr(), null(), null_mut(), buf.as_mut_ptr(), &mut n);
+        RegCloseKey(hk);
+        if r != 0 { return None }
+        parse_edid(&buf[..n as usize])
+    }
+}
+
+pub fn monitors() -> Vec<Monitor> {
+    let mut v: Vec<Monitor> = vec![];
+    unsafe { EnumDisplayMonitors(null_mut(), null(), Some(cb), &mut v as *mut _ as LPARAM) };
+    for m in v.iter_mut() {
+        let dn = w(&m.dev);
+        let mut dd: DISPLAY_DEVICEW = unsafe { std::mem::zeroed() };
+        dd.cb = std::mem::size_of::<DISPLAY_DEVICEW>() as u32;
+        if unsafe { EnumDisplayDevicesW(dn.as_ptr(), 0, &mut dd, 0) } != 0 { m.device_id = s(&dd.DeviceID) }
+        if unsafe { EnumDisplayDevicesW(dn.as_ptr(), 0, &mut dd, 1) } != 0 { m.edid = read_edid(&s(&dd.DeviceID)) }
+    }
+    v.sort_by_key(|m| (m.rect[0], m.rect[1]));
+    v
+}
+
+fn with_dc<T>(dev: &str, f: impl FnOnce(HDC) -> Result<T>) -> Result<T> {
+    let d = w(dev);
+    let dc = unsafe { CreateDCW(w("DISPLAY").as_ptr(), d.as_ptr(), null(), null()) };
+    if dc.is_null() { bail!("CreateDC не удался для {dev}") }
+    let r = f(dc);
+    unsafe { DeleteDC(dc) };
+    r
+}
+pub fn get_ramp(dev: &str) -> Result<Vcgt> {
+    with_dc(dev, |dc| { let mut r = [[0u16; 256]; 3];
+        if unsafe { GetDeviceGammaRamp(dc, r.as_mut_ptr() as *mut _) } == 0 { bail!("GetDeviceGammaRamp не удался") } Ok(r) })
+}
+pub fn set_ramp(dev: &str, r: &Vcgt) -> Result<()> {
+    with_dc(dev, |dc| { if unsafe { SetDeviceGammaRamp(dc, r.as_ptr() as *const _) } == 0 {
+        bail!("SetDeviceGammaRamp отклонён Windows (слишком сильная коррекция или HDR/ACM включены)") } Ok(()) })
+}
+/// Устанавливает ICC в систему и назначает его монитору профилем по умолчанию (текущий пользователь).
+pub fn install_icc(path: &std::path::Path, device_id: &str) -> Result<()> {
+    let p = w(&path.to_string_lossy());
+    let name = w(&path.file_name().unwrap().to_string_lossy());
+    let dev = w(device_id);
+    unsafe {
+        if InstallColorProfileW(null(), p.as_ptr()) == 0 { bail!("InstallColorProfile не удался") }
+        WcsSetUsePerUserProfiles(dev.as_ptr(), CLASS_MONITOR, 1);
+        if WcsAssociateColorProfileWithDevice(WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER, name.as_ptr(), dev.as_ptr()) == 0 { bail!("Не удалось назначить профиль монитору") }
+        WcsSetDefaultColorProfile(WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER, dev.as_ptr(), CPT_ICC, CPST_NONE, 0, name.as_ptr());
+    }
+    Ok(())
+}
