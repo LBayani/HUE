@@ -6,11 +6,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 #[derive(Default)]
-pub struct WebState { pub rgb: Option<[u8; 3]>, pub seq: u64, pub acked: u64, pub seen: Option<Instant>, pub agent: String, pub msg: String }
+pub struct WebState { pub enabled: bool, pub phase: String, pub progress: f32, pub used: bool, pub rgb: Option<[u8; 3]>, pub seq: u64, pub acked: u64, pub seen: Option<Instant>, pub agent: String, pub msg: String }
 impl WebState {
     /// Устройство на связи (опрашивало страницу последние 2 с).
     pub fn online(&self) -> bool { self.seen.map(|t| t.elapsed().as_secs_f64() < 2.0).unwrap_or(false) }
-    pub fn set(&mut self, rgb: Option<[u8; 3]>) { if self.rgb != rgb { self.rgb = rgb; self.seq += 1; } }
+    pub fn set(&mut self, rgb: Option<[u8; 3]>) { if rgb.is_some() { self.used = true } if self.rgb != rgb { self.rgb = rgb; self.seq += 1; } }
+    /// Этап для страницы: idle / wait / measure / done / stopped.
+    pub fn phase(&mut self, p: &str) { if self.phase != p { self.phase = p.into(); self.seq += 1; } }
 }
 
 pub struct Web { pub state: Arc<Mutex<WebState>>, pub port: u16 }
@@ -18,7 +20,7 @@ impl Web {
     pub fn start(port: u16) -> std::io::Result<Web> {
         let l = TcpListener::bind(("0.0.0.0", port))?;
         let port = l.local_addr()?.port();
-        let state: Arc<Mutex<WebState>> = Default::default();
+        let state: Arc<Mutex<WebState>> = Arc::new(Mutex::new(WebState { enabled: true, phase: "idle".into(), ..Default::default() }));
         let st = state.clone();
         std::thread::spawn(move || for s in l.incoming().flatten() { let st = st.clone(); std::thread::spawn(move || { let _ = handle(s, &st); }); });
         Ok(Web { state, port })
@@ -47,7 +49,8 @@ fn handle(mut s: TcpStream, st: &Mutex<WebState>) -> std::io::Result<()> {
         w.seen = Some(Instant::now());
         if !agent.is_empty() { w.agent = agent }
         let rgb = w.rgb.map(|c| format!("[{},{},{}]", c[0], c[1], c[2])).unwrap_or("null".into());
-        ("application/json", format!("{{\"rgb\":{rgb},\"seq\":{},\"msg\":{:?}}}", w.seq, w.msg))
+        let ph = if w.enabled { w.phase.clone() } else { "off".into() };
+        ("application/json", format!("{{\"rgb\":{rgb},\"seq\":{},\"phase\":{:?},\"progress\":{:.3},\"lang\":{:?}}}", w.seq, ph, w.progress, if crate::i18n::en() { "en" } else { "ru" }))
     } else if let Some(q) = path.strip_prefix("/ack?s=") {
         if let Ok(n) = q.parse::<u64>() { let mut w = st.lock().unwrap(); if n > w.acked { w.acked = n } }
         ("text/plain", "ok".into())
@@ -56,32 +59,7 @@ fn handle(mut s: TcpStream, st: &Mutex<WebState>) -> std::io::Result<()> {
     s.flush()
 }
 
-const PAGE: &str = r##"<!doctype html><html lang="ru"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
-<meta name="apple-mobile-web-app-capable" content="yes"><meta name="theme-color" content="#202020">
-<title>HUE — эталон</title><style>
-html,body{margin:0;height:100%;background:#202020;color:#ddd;font:17px -apple-system,system-ui,sans-serif;overflow:hidden;touch-action:none}
-#c{position:fixed;inset:0}#t{position:fixed;inset:0;display:flex;flex-direction:column;justify-content:center;padding:28px;gap:10px;text-align:left}
-#t b{font-size:22px;color:#fff}#t.h{display:none}</style></head><body><div id="c"></div><div id="t">
-<b>HUE — экран-эталон</b>
-<div>1. Выключите <b>True Tone</b>, <b>Night Shift</b> и автояркость (на Mac — также «Автоматически регулировать яркость»).</div>
-<div>2. Поставьте яркость примерно на 70–80% и не трогайте её до конца.</div>
-<div>3. Положите датчик Huey на центр экрана и нажмите «Пуск» в программе на ПК.</div>
-<div id="s" style="color:#8d8">Связь с программой есть ✔</div></div>
-<script>
-let seq=-1,lock=null;
-async function wake(){try{lock=await navigator.wakeLock.request('screen')}catch(e){}}
-document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')wake()});wake();
-document.body.addEventListener('click',()=>{const e=document.documentElement;(e.requestFullscreen||e.webkitRequestFullscreen||(()=>{})).call(e)});
-async function tick(){try{const r=await fetch('/c',{cache:'no-store'});const j=await r.json();
- document.getElementById('s').textContent='Связь с программой есть ✔';
- if(j.seq!==seq){seq=j.seq;const t=document.getElementById('t'),c=document.getElementById('c');
-  if(j.rgb){c.style.background='rgb('+j.rgb.join(',')+')';t.className='h'}else{c.style.background='#202020';t.className=''}
-  requestAnimationFrame(()=>requestAnimationFrame(()=>fetch('/ack?s='+seq,{cache:'no-store'})))}}
- catch(e){document.getElementById('s').textContent='Нет связи с программой…'}
- setTimeout(tick,60)}
-tick();
-</script></body></html>"##;
+const PAGE: &str = include_str!("web_page.html");
 
 #[cfg(test)]
 mod t {
@@ -94,11 +72,11 @@ mod t {
     #[test]
     fn web_roundtrip() {
         let w = Web::start(0).unwrap();
-        assert!(get(w.port, "/").contains("HUE — экран-эталон"));
+        assert!(get(w.port, "/").contains("id=\"target\""));
         assert!(get(w.port, "/c").contains("\"rgb\":null"));
         w.state.lock().unwrap().set(Some([10, 20, 30]));
         let r = get(w.port, "/c");
-        assert!(r.contains("\"rgb\":[10,20,30]") && r.contains("\"seq\":1"), "{r}");
+        assert!(r.contains("\"rgb\":[10,20,30]") && r.contains("\"phase\":\"idle\""), "{r}");
         get(w.port, "/ack?s=1");
         let st = w.state.lock().unwrap();
         assert_eq!(st.acked, 1); assert!(st.online()); assert_eq!(st.agent, "iPhone test");

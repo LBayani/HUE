@@ -1,56 +1,72 @@
 <p align="center"><img src="assets/icon.png" width="128" alt="HUE"></p>
 
-# HUE — сведение цвета мониторов по эталону ASUS ProArt
+# HUE — match monitor colours to a reference with a Pantone Huey colorimeter
+
+**English** · [Русский](#русский)
+
+> **Vibe-coded under user supervision.** The code was written by an AI assistant (Claude, Anthropic) from a technical spec,
+> under constant supervision of the repository author, who set the tasks, built and tested it on real hardware and asked for fixes.
+> Use at your own risk.
+
+HUE is a free Windows 11 app that makes several monitors show the same colour. It measures a calibrated reference
+display with a colorimeter, then builds a profile for every other monitor so whites, greys and colours match.
+In the background it can also drive the backlight of all monitors over DDC/CI from the room light level.
+
+**Tested hardware**
+
+| | |
+| --- | --- |
+| Colorimeter | **Pantone Huey** (GretagMacbeth / X-Rite, USB HID `VID 0971 / PID 2005`, firmware `Cir001`), also Lenovo Huey (`0765:5001`) |
+| Reference monitor | **ASUS ProArt PA279CRV** (factory Calman-verified, sRGB preset) |
+| Reference without a calibrated monitor | **iPhone / iPad / MacBook** screen through the built-in web page |
+| Keyboard | Logitech **MX Keys** (F13 / F14 brightness keys) |
+| OS | Windows 11, NVIDIA GPU |
+
+Keywords: monitor calibration, multi-monitor colour matching, colorimeter, Pantone Huey driver, X-Rite Huey, GretagMacbeth Huey,
+ICC profile, VCGT, 3D LUT .cube for Nuke / DaVinci Resolve, DDC/CI brightness, ambient light auto-brightness, ASUS ProArt.
+
+### Features
+- **Wizard in 5 screens**, Russian and English UI (switch RU / EN in the top-right corner).
+- **Pantone Huey over HID**, no drivers; factory EEPROM is read-only (the app never writes to the sensor).
+- **Sensor correction** against the reference (old Huey filters drift) — a 3×3 matrix fitted by weighted least squares.
+- **Web reference**: no calibrated monitor? Open the page on an iPhone, iPad or Mac, lay the sensor on it, and calibrate the sensor against the Apple screen. Or use the **sRGB standard** as the reference.
+- **Matching**: iterative VCGT curves, ICC v2 profile installed and assigned to the monitor, `.cal` for ArgyllCMS, 3D LUT `.cube` (33³) for Nuke / Resolve, HTML report.
+- **Auto-brightness daemon**: Huey facing the room → backlight of every monitor via DDC/CI; per-monitor brightness calibration so all monitors glow the same in cd/m²; global keys (F13 / F14); start with Windows straight to the tray.
+- **Demo mode** with a virtual sensor and monitors — try everything without hardware.
+
+### Build
+Windows 10/11 + Rust (`rustup`, MSVC toolchain). Run `build.bat` (tests + release build), then `run.bat`.
+
+---
+
+## Русский
 
 > **Вайбкод под наблюдением пользователя.** Код написан ИИ-ассистентом (Claude, Anthropic) по техническому заданию
-> и под постоянным контролем автора репозитория: он ставил задачи, проверял сборку и работу на своём железе
-> (ASUS ProArt PA279CRV + Pantone Huey, Windows 11) и указывал, что исправить. Используйте на свой риск.
+> и под постоянным контролем автора репозитория: он ставил задачи, собирал и проверял программу на своём железе и указывал, что исправить.
+> Используйте на свой риск.
 
-Программа подгоняет цвет нескольких мониторов под один откалиброванный эталон с помощью колориметра,
-а в фоне управляет яркостью подсветки всех мониторов по освещённости в комнате.
+HUE — бесплатная программа для Windows 11, которая делает цвет на нескольких мониторах одинаковым. Она измеряет
+откалиброванный эталон колориметром и строит профиль для каждого другого монитора, чтобы белый, серые и цвета совпадали.
+В фоне программа может управлять яркостью подсветки всех мониторов по DDC/CI в зависимости от света в комнате.
 
-Реализация ТЗ «Программа сведения цвета мониторов по эталону ASUS ProArt» на Rust (egui).
+**Проверенное железо:** колориметр **Pantone Huey** (GretagMacbeth / X-Rite, USB HID `VID 0971 / PID 2005`, прошивка `Cir001`),
+эталон **ASUS ProArt PA279CRV** (заводская калибровка Calman, режим sRGB), экран **iPhone / iPad / MacBook** как эталон через веб-страницу,
+клавиатура **Logitech MX Keys** (клавиши яркости F13 / F14), Windows 11.
 
-## Сборка и запуск
-Нужны Windows 10/11 и Rust (`rustup`, MSVC-toolchain).
-1. `build.bat` — прогоняет тесты и собирает `target\release\hue.exe` (нужен Rust: `rustup`, MSVC-toolchain).
-2. `run.bat` — запуск.
+### Возможности
+- **Мастер из 5 экранов**, интерфейс на русском и английском (переключатель RU / EN справа сверху).
+- **Pantone Huey напрямую по HID**, без драйверов; заводская EEPROM только читается — программа ничего не пишет в датчик.
+- **Поправка датчика** по эталону (фильтры старых Huey «плывут») — матрица 3×3 взвешенным МНК.
+- **Веб-эталон**: нет откалиброванного монитора? Кнопка «📱 Веб-эталон» → откройте адрес или QR-код на iPhone, iPad или Mac, положите датчик на экран — программа откалибрует датчик по экрану Apple. Эталоном для мониторов можно взять **стандарт sRGB**.
+- **Подгонка**: кривые VCGT итерациями, ICC v2 с установкой и назначением монитору, `.cal` для ArgyllCMS, 3D LUT `.cube` 33³ для Nuke / Resolve, HTML-отчёт.
+- **Авто-яркость**: Huey лицом в комнату → яркость подсветки всех мониторов по DDC/CI; калибровка яркости каждого монитора, чтобы все светили одинаково в кд/м²; глобальные клавиши (F13 / F14); автозапуск сразу в трей.
+- **Демо-режим** с виртуальным датчиком и мониторами — всё можно попробовать без железа.
 
-## Что умеет
-- Определение мониторов (EDID из реестра: производитель, модель, серийник, размер), «Опознать».
-- Датчик Pantone Huey напрямую по HID (протокол из `huey.py`, **запись в EEPROM отсутствует**), дамп EEPROM в `data\huey_eeprom.bin`, датчик освещённости.
-- Виртуальный датчик + виртуальные мониторы — проверка всего мастера без железа.
-- Патчи в окне (не на весь экран), размер в мм по EDID, по центру выбранного монитора.
-- Калибровка датчика по эталону: взвешенный МНК, синий и серые < 32 исключены, гамма эталона проверяется против 2,16.
-- Подгонка: кривые VCGT итерациями, масштаб яркости ≤ 1, предупреждение при урезании канала > 15 %.
-- Выход: ICC v2 (матрица/шейпер + vcgt) с установкой и назначением монитору, `.cal` для dispwin, 3D LUT `.cube` 33³ эталон→цель, HTML-отчёт.
-- Откат / выключение коррекции, визуальная доводка белого (два белых патча, ползунки).
+### Сборка
+Windows 10/11 + Rust (`rustup`, MSVC). `build.bat` — тесты и сборка, затем `run.bat`.
+Данные и профили: `target\release\data\`.
 
-Данные: `target\release\data\` (hue.json, sessions\<монитор>_<время>\ с icc/cal/cube/report.html).
-
-## Не сделано в этой версии
-- Бэкенд ArgyllCMS (spotread): вместо него — прямой HID для Huey.
-- DDC/CI (чтение OSD), трей-загрузчик кривых.
-- Позиция окна патча на мониторах с разным масштабом Windows может смещаться — окно можно перетащить.
-
-## Тесты (`cargo test`)
-ΔE2000 по таблице Sharma, матрица sRGB, CCT D65, восстановление матрицы МНК, калибровка «состаренного» датчика на виртуальном эталоне, полная подгонка виртуального монитора (серые и белый ΔE < 1), структура ICC/cube/cal, разбор EDID.
-
-## Авто-яркость (вкладка «☀ Яркость»)
-- Huey лицом в комнату меряет освещённость; демон раз в N секунд ставит яркость подсветки всех мониторов по DDC/CI (VCP 0x10).
-- «Калибровать яркость»: 6 уровней яркости на мониторе → таблица «ползунок → кд/м²»; после неё все мониторы светят одинаково в кд/м².
-- Кривая: «в темноте X лк → A кд/м²», «на свету Y лк → B кд/м²» (логарифмически между ними), сглаживание, шаг ≤ 8 единиц за опрос.
-- Глобальные клавиши (по умолчанию F14 ярче, F13 темнее — клавиши яркости MX Keys; Ctrl+Shift+F3 авто вкл/выкл).
-- «Запускать вместе с Windows»: запись в HKCU\…\Run, запуск `hue.exe --daemon` (окно свёрнуто). Закрытие окна останавливает демон — сворачивайте.
-
-## Трей и автозапуск
-- Включите «Запускать вместе с Windows» на вкладке «☀ Яркость» — при входе в систему HUE стартует сразу в трей.
-- Пока авто-яркость включена, крестик окна сворачивает программу в трей. Значок в трее: щелчок — открыть, правая кнопка — «Открыть HUE» / «Выход».
-
-## Значок
-`assets/icon.png` / `assets/icon.ico` — встроены в окно, трей и `hue.exe` (через `build.rs`, нужен `rc.exe` из Windows SDK).
-
-## Нет откалиброванного монитора? Эталон — iPhone / iPad / Mac
-Экран «Эталон» → «Нет откалиброванного монитора?»:
-1. **Включить веб-страницу** — программа поднимает страницу в локальной сети (порт 8765). Откройте адрес или QR-код на iPhone / iPad / Mac (одна Wi-Fi-сеть), выключите True Tone, Night Shift и автояркость, положите Huey на экран и нажмите **«Калибровать датчик по этому устройству»**. Страница показывает цвета, которые задаёт программа, и подтверждает каждый нарисованный кадр; Safari выводит их в sRGB с управлением цветом, а экраны Apple откалиброваны на заводе.
-2. **Использовать стандарт sRGB как эталон** — мониторы подгоняются под идеальный sRGB (D65, гамма 2.2) с выбранной яркостью белого; тогда подгоняются все мониторы.
+### Ограничения
+- Цвета вне охвата целевого монитора кривыми не исправить — для Nuke / Resolve используйте 3D LUT.
+- Тёмные патчи Huey измеряет медленно и шумно.
+- Позиция окна патча на мониторах с разным масштабом Windows может смещаться — окно можно перетащить и растянуть.

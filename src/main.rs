@@ -2,6 +2,7 @@
 //! HUE — сведение цвета мониторов по эталону ASUS ProArt. GUI + мастер.
 use anyhow::{anyhow, Result};
 use eframe::egui::{self, Color32, RichText, ViewportBuilder, ViewportId};
+use hue::i18n::tr;
 use hue::{bright::*, color::*, export, fit::*, report, sensor::*, sim::*};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -17,7 +18,7 @@ fn monitors() -> Vec<Mon> {
 }
 #[cfg(not(windows))]
 fn monitors() -> Vec<Mon> {
-    (0..2).map(|i| Mon { title: format!("Виртуальный монитор {}", i + 1), id: format!("VIRT{i}"), dev: format!("VIRT{i}"), rect: [i * 1920, 0, i * 1920 + 1920, 1080], px_mm: 3.6, device_id: String::new() }).collect()
+    (0..2).map(|i| Mon { title: (if hue::i18n::en() { format!("Virtual monitor {}", i + 1) } else { format!("Виртуальный монитор {}", i + 1) }), id: format!("VIRT{i}"), dev: format!("VIRT{i}"), rect: [i * 1920, 0, i * 1920 + 1920, 1080], px_mm: 3.6, device_id: String::new() }).collect()
 }
 
 fn now() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() }
@@ -34,10 +35,10 @@ struct SensorCorr { #[serde(default)] per_patch: Vec<([u8; 3], f64, f64, f64)>, 
 #[derive(Serialize, Deserialize, Clone, Default)]
 struct Target { vcgt: Vec<Vec<u16>>, backup: Vec<Vec<u16>>, scale: f64, ramp_meas: Vec<Meas>, ramp_vcgt: Vec<Vec<u16>>, warm: f64, tint: f64, verdict: Option<Verdict>, icc: String, date: u64 }
 #[derive(Serialize, Deserialize, Clone)]
-struct Store { #[serde(default)] synth_ref: bool, #[serde(default)] synth_nits: f64, #[serde(default)] winpos: HashMap<String, [f32; 2]>, #[serde(default)] bright: Bright, #[serde(default)] precise: bool, #[serde(default)] win: HashMap<String, [f32; 2]>, sensor: Option<SensorCorr>, reference: Vec<Meas>, ref_id: String, ref_date: u64, passport: String, targets: HashMap<String, Target>, patch_mm: f64, delay_ms: u64, primaries: String, iters: usize }
+struct Store { #[serde(default)] lang: Option<String>, #[serde(default)] synth_ref: bool, #[serde(default)] synth_nits: f64, #[serde(default)] winpos: HashMap<String, [f32; 2]>, #[serde(default)] bright: Bright, #[serde(default)] precise: bool, #[serde(default)] win: HashMap<String, [f32; 2]>, sensor: Option<SensorCorr>, reference: Vec<Meas>, ref_id: String, ref_date: u64, passport: String, targets: HashMap<String, Target>, patch_mm: f64, delay_ms: u64, primaries: String, iters: usize }
 impl Default for Store {
-    fn default() -> Self { Store { synth_ref: false, synth_nits: 120.0, winpos: HashMap::new(), bright: Bright::default(), precise: false, win: HashMap::new(), sensor: None, reference: vec![], ref_id: String::new(), ref_date: 0, targets: HashMap::new(), patch_mm: 140.0, delay_ms: 150, primaries: "sRGB".into(), iters: 3,
-        passport: "PA279CRV: Preset sRGB, яркость 50, контраст 80, 6500K, Gamma 2.2, вход Full, Gain не трогать".into() } }
+    fn default() -> Self { Store { lang: None, synth_ref: false, synth_nits: 120.0, winpos: HashMap::new(), bright: Bright::default(), precise: false, win: HashMap::new(), sensor: None, reference: vec![], ref_id: String::new(), ref_date: 0, targets: HashMap::new(), patch_mm: 140.0, delay_ms: 150, primaries: "sRGB".into(), iters: 3,
+        passport: hue::i18n::tr("PA279CRV: Preset sRGB, яркость 50, контраст 80, 6500K, Gamma 2.2, вход Full, Gain не трогать", "PA279CRV: Preset sRGB, brightness 50, contrast 80, 6500K, Gamma 2.2, input Full, do not touch Gain").into() } }
 }
 impl Store {
     fn path() -> PathBuf { data_dir().join("hue.json") }
@@ -96,6 +97,7 @@ impl Ctx {
         }
         std::thread::sleep(Duration::from_millis(self.delay));
     }
+    fn web_phase(&self, p: &str) { if let Some(w) = &self.web { w.lock().unwrap().phase(p) } }
     fn stopped(&self) -> bool { self.sh.lock().unwrap().stop }
     fn read(&mut self, n: usize) -> Result<V3> {
         let mut a = [0.0; 3];
@@ -107,14 +109,16 @@ impl Ctx {
     fn gate(&mut self, mon: usize) -> Result<()> {
         if !self.armed {
             self.show(vec![(mon, [128; 3])]);
-            { let mut s = self.sh.lock().unwrap(); s.wait_go = true; s.status = "Повесьте датчик на серый квадрат и нажмите «Пуск»".into(); }
+            if mon == WEB { self.web_phase("wait") }
+            { let mut s = self.sh.lock().unwrap(); s.wait_go = true; s.status = hue::i18n::tr("Повесьте датчик на серый квадрат и нажмите «Пуск»", "Place the sensor on the grey square and press “Start”").into(); }
             self.ui.request_repaint();
-            while !self.sh.lock().unwrap().go { if self.stopped() { return Err(anyhow!("Остановлено пользователем")) } std::thread::sleep(Duration::from_millis(50)) }
+            while !self.sh.lock().unwrap().go { if self.stopped() { return Err((if hue::i18n::en() { anyhow!("Stopped by user") } else { anyhow!("Остановлено пользователем") })) } std::thread::sleep(Duration::from_millis(50)) }
             self.sh.lock().unwrap().wait_go = false;
+            if mon == WEB { self.web_phase("measure") }
             self.armed = true;
         }
         while self.sh.lock().unwrap().paused { if self.stopped() { break } std::thread::sleep(Duration::from_millis(50)) }
-        if self.stopped() { return Err(anyhow!("Остановлено пользователем")) }
+        if self.stopped() { return Err((if hue::i18n::en() { anyhow!("Stopped by user") } else { anyhow!("Остановлено пользователем") })) }
         Ok(())
     }
     fn run(&mut self, mon: usize, set: &[[u8; 3]], corr: &M3, what: &str) -> Result<Vec<Meas>> { self.run_x(mon, set, corr, what, &|_, _| None) }
@@ -138,7 +142,8 @@ impl Ctx {
             { let mut s = self.sh.lock().unwrap(); s.seen = Some((rgb, xyz, dev.map(|_| expect(rgb, &out).unwrap()), wy)); s.progress = if self.total > 0 { ((self.done + k + 1) as f32 / self.total as f32).min(1.0) } else { (k + 1) as f32 / set.len() as f32 };
               s.status = match dev { Some((d, p)) => format!("{what}: {}/{} RGB {:?} → ΔE {:.2} · X {:+.1}% Y {:+.1}% Z {:+.1}%", k + 1, set.len(), rgb, d, p[0], p[1], p[2]),
                   None => format!("{what}: {}/{} RGB {:?} → Y {:.2}", k + 1, set.len(), rgb, xyz[1]) };
-              if let Some((d, p)) = dev { s.rows.push((rgb, d, p)) } }
+              if let Some((d, p)) = dev { s.rows.push((rgb, d, p)) }
+              if mon == WEB { if let Some(w) = &self.web { w.lock().unwrap().progress = s.progress } } }
             out.push(Meas { rgb, raw, xyz });
         }
         // контроль дрейфа/сдвига датчика по белому
@@ -146,7 +151,7 @@ impl Ctx {
             self.show(vec![(mon, [255; 3])]);
             std::thread::sleep(Duration::from_millis(self.delay));
             let w1 = self.read(1)?[1];
-            if (w1 - w0).abs() / w0 > 0.02 { return Err(anyhow!("Белый изменился на {:.1}% — датчик сдвинулся или монитор не прогрелся", (w1 - w0) / w0 * 100.0)) }
+            if (w1 - w0).abs() / w0 > 0.02 { return Err((if hue::i18n::en() { anyhow!("White changed by {:.1}% — the sensor moved or the monitor has not warmed up", (w1 - w0) / w0 * 100.0) } else { anyhow!("Белый изменился на {:.1}% — датчик сдвинулся или монитор не прогрелся", (w1 - w0) / w0 * 100.0) })) }
         }
         self.done += set.len();
         Ok(out)
@@ -161,33 +166,33 @@ const I3: M3 = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
 fn do_sensor_cal(c: &mut Ctx, st: &Arc<Mutex<Store>>, ri: usize, rid: &str) -> Result<String> {
     // экран Apple в Safari: цвета страницы — sRGB с управлением цветом
     let prim = if ri == WEB { SRGB } else { st.lock().unwrap().prim() };
-    let m = c.run_x(ri, &patchset("sensorcal"), &I3, "Проверяю датчик",
+    let m = c.run_x(ri, &patchset("sensorcal"), &I3, hue::i18n::tr("Проверяю датчик", "Checking the sensor"),
         &|rgb, done| done.iter().find(|x| x.rgb == [255; 3]).map(|w| truth_xyz(rgb, prim, 2.16, w.raw[1])))?;
-    let f = sensor_calibration(&m, prim).ok_or(anyhow!("не хватает патчей"))?;
+    let f = sensor_calibration(&m, prim).ok_or((if hue::i18n::en() { anyhow!("not enough patches") } else { anyhow!("не хватает патчей") }))?;
     let mut s = st.lock().unwrap();
     s.sensor = Some(SensorCorr { per_patch: f.per_patch.clone(), m: f.m, date: now(), ref_id: rid.into(), de_before: f.de_before, de_after: f.de_after, gamma: f.gamma, mode: s.primaries.clone() });
     let mut w = String::new();
-    if ri != WEB && (f.gamma - 2.16).abs() > 0.1 { w += " Внимание: похоже, настройки ASUS изменились (проверьте режим sRGB)." }
-    if ri == WEB && f.de_after > 2.0 { w += " Внимание: большой остаток — проверьте, что True Tone и Night Shift выключены." }
-    Ok(format!("ошибка датчика {:.1} → {:.1}.{w}", f.de_before, f.de_after))
+    if ri != WEB && (f.gamma - 2.16).abs() > 0.1 { w += hue::i18n::tr(" Внимание: похоже, настройки ASUS изменились (проверьте режим sRGB).", " Warning: ASUS settings seem to have changed (check sRGB mode).") }
+    if ri == WEB && f.de_after > 2.0 { w += hue::i18n::tr(" Внимание: большой остаток — проверьте, что True Tone и Night Shift выключены.", " Warning: large residual — make sure True Tone and Night Shift are off.") }
+    Ok((if hue::i18n::en() { format!("sensor error {:.1} → {:.1}.{w}", f.de_before, f.de_after) } else { format!("ошибка датчика {:.1} → {:.1}.{w}", f.de_before, f.de_after) }))
 }
 fn do_reference(c: &mut Ctx, st: &Arc<Mutex<Store>>, ri: usize, rid: &str) -> Result<String> {
     let corr = st.lock().unwrap().corr();
-    let m = c.run(ri, &patchset("standard"), &corr, "Запоминаю цвета эталона")?;
+    let m = c.run(ri, &patchset("standard"), &corr, hue::i18n::tr("Запоминаю цвета эталона", "Recording reference colours"))?;
     let w = m.iter().find(|x| x.rgb == [255; 3]).unwrap().xyz;
     let mut s = st.lock().unwrap();
     s.reference = m; s.ref_id = rid.into(); s.ref_date = now(); s.synth_ref = false;
-    Ok(format!("яркость белого {:.0} кд/м²", w[1]))
+    Ok((if hue::i18n::en() { format!("white luminance {:.0} cd/m²", w[1]) } else { format!("яркость белого {:.0} кд/м²", w[1]) }))
 }
 fn do_match(c: &mut Ctx, st: &Arc<Mutex<Store>>, ti: usize, tm: &Mon, rname: &str) -> Result<String> {
     let (corr, reference, iters) = { let s = st.lock().unwrap(); (s.corr(), s.reference.clone(), s.iters) };
-    if reference.is_empty() { return Err(anyhow!("сначала выполните шаг 2 (эталон)")) }
+    if reference.is_empty() { return Err((if hue::i18n::en() { anyhow!("do step 2 (reference) first") } else { anyhow!("сначала выполните шаг 2 (эталон)") })) }
     let backup = c.ramps.get(ti);
     let lin = vcgt_identity();
     c.ramps.set(ti, &lin)?;
     let ramp = gray_ramp(11);
     c.total = ramp.len() * (1 + iters) + patchset("quick").len() + patchset("verify").len();
-    let native = Model::build(&c.run(ti, &ramp, &corr, "Этап 1 — изучаю монитор")?, &|_, v| v).ok_or(anyhow!("не удалось измерить монитор"))?;
+    let native = Model::build(&c.run(ti, &ramp, &corr, hue::i18n::tr("Этап 1 — изучаю монитор", "Stage 1 — studying the monitor"))?, &|_, v| v).ok_or((if hue::i18n::en() { anyhow!("could not measure the monitor") } else { anyhow!("не удалось измерить монитор") }))?;
     let rw = reference.iter().find(|m| m.rgb == [255; 3]).unwrap().xyz;
     let (warm, tint) = st.lock().unwrap().targets.get(&tm.id).map(|t| (t.warm, t.tint)).unwrap_or((0.0, 0.0));
     let shift = white_shift(rw, warm, tint);
@@ -199,10 +204,10 @@ fn do_match(c: &mut Ctx, st: &Arc<Mutex<Store>>, ti: usize, tm: &Mon, rname: &st
     for it in 0..iters {
         c.ramps.set(ti, &v)?;
         let cur = v;
-        let m = c.run_x(ti, &ramp, &corr, &format!("Этап 2 — уточняю цвета, проход {} из {iters} (каждый проход точнее)", it + 1),
+        let m = c.run_x(ti, &ramp, &corr, &(if hue::i18n::en() { format!("Stage 2 — refining colours, pass {} of {iters} (each pass is more accurate)", it + 1) } else { format!("Этап 2 — уточняю цвета, проход {} из {iters} (каждый проход точнее)", it + 1) }),
             &|rgb, _| reference.iter().find(|r| r.rgb == rgb).map(|r| r.xyz.map(|x| x * sc)))?;
         let err = verify(&reference, &m, sc).gray_mean;
-        c.sh.lock().unwrap().log(format!("Проход {}: отличие серых от эталона ΔE {err:.2}", it + 1));
+        c.sh.lock().unwrap().log((if hue::i18n::en() { format!("Pass {}: grey difference from reference ΔE {err:.2}", it + 1) } else { format!("Проход {}: отличие серых от эталона ΔE {err:.2}", it + 1) }));
         let mdl = Model::build(&m, &|ch, x| vcgt_at(&cur, ch, x)).unwrap();
         last = (m, cur);
         if err <= 1.0 || prev - err < 0.05 { // совпало или улучшать уже нечего — дальше не крутим
@@ -215,7 +220,7 @@ fn do_match(c: &mut Ctx, st: &Arc<Mutex<Store>>, ti: usize, tm: &Mon, rname: &st
         v = compute_vcgt(&reference, &mdl, sc, &shift);
     }
     c.ramps.set(ti, &v)?;
-    let fin = c.run(ti, &patchset("quick"), &corr, "Этап 3 — сохраняю профиль")?;
+    let fin = c.run(ti, &patchset("quick"), &corr, hue::i18n::tr("Этап 3 — сохраняю профиль", "Stage 3 — saving the profile"))?;
     let fm = Model::build(&fin, &|_, x| x).unwrap();
     let refm = Model::build(&reference, &|_, x| x).unwrap();
     let dir = data_dir().join("sessions").join(format!("{}_{}", tm.id, now()));
@@ -231,18 +236,18 @@ fn do_match(c: &mut Ctx, st: &Arc<Mutex<Store>>, ti: usize, tm: &Mon, rname: &st
         ramp_meas: last.0, ramp_vcgt: v2vec(&last.1), warm, tint, verdict: None, icc: icc.to_string_lossy().into(), date: now() };
     drop(s);
     #[cfg(windows)]
-    if c.rig.is_none() { if let Err(e) = hue::win::install_icc(&icc, &tm.device_id) { c.sh.lock().unwrap().log(format!("Профиль Windows не назначен: {e}")) } }
-    Ok(if cut > 0.15 { "Совет: убавьте яркость или цвет кнопками монитора и повторите — так будет плавнее.".into() } else { String::new() })
+    if c.rig.is_none() { if let Err(e) = hue::win::install_icc(&icc, &tm.device_id) { c.sh.lock().unwrap().log((if hue::i18n::en() { format!("Windows profile not assigned: {e}") } else { format!("Профиль Windows не назначен: {e}") })) } }
+    Ok(if cut > 0.15 { hue::i18n::tr("Совет: убавьте яркость или цвет кнопками монитора и повторите — так будет плавнее.", "Tip: lower brightness or colour with the monitor buttons and repeat — the result will be smoother.").into() } else { String::new() })
 }
 fn do_verify(c: &mut Ctx, st: &Arc<Mutex<Store>>, ti: usize, tm: &Mon) -> Result<String> {
     let (corr, reference, t) = { let s = st.lock().unwrap(); (s.corr(), s.reference.clone(), s.targets.get(&tm.id).cloned()) };
-    let t = t.ok_or(anyhow!("монитор ещё не подогнан"))?;
+    let t = t.ok_or((if hue::i18n::en() { anyhow!("monitor is not matched yet") } else { anyhow!("монитор ещё не подогнан") }))?;
     c.ramps.set(ti, &vec2v(&t.vcgt))?;
     let sc = t.scale;
-    let m = c.run_x(ti, &patchset("verify"), &corr, "Этап 4 — проверяю результат", &|rgb, _| reference.iter().find(|r| r.rgb == rgb).map(|r| r.xyz.map(|x| x * sc)))?;
+    let m = c.run_x(ti, &patchset("verify"), &corr, hue::i18n::tr("Этап 4 — проверяю результат", "Stage 4 — checking the result"), &|rgb, _| reference.iter().find(|r| r.rgb == rgb).map(|r| r.xyz.map(|x| x * sc)))?;
     let v = verify(&reference, &m, sc);
-    let notes = vec![format!("Монитор: {}", tm.title), format!("Яркость: {:.0}% эталона", sc * 100.0),
-        "Цвета вне охвата цели не исправляются кривыми — для Nuke/Resolve используйте ref_to_target_33.cube.".into()];
+    let notes = vec![(if hue::i18n::en() { format!("Monitor: {}", tm.title) } else { format!("Монитор: {}", tm.title) }), (if hue::i18n::en() { format!("Luminance: {:.0}% of reference", sc * 100.0) } else { format!("Яркость: {:.0}% эталона", sc * 100.0) }),
+        hue::i18n::tr("Цвета вне охвата цели не исправляются кривыми — для Nuke/Resolve используйте ref_to_target_33.cube.", "Colours outside the target gamut cannot be fixed with curves — use ref_to_target_33.cube in Nuke/Resolve.").into()];
     std::fs::write(PathBuf::from(&t.icc).with_file_name("report.html"), report::html(&format!("HUE — {}", tm.title), &v, &notes))?;
     let g = v.grade();
     st.lock().unwrap().targets.get_mut(&tm.id).unwrap().verdict = Some(v);
@@ -256,7 +261,7 @@ struct App {
     store: Arc<Mutex<Store>>, sh: Arc<Mutex<Sh>>, mons: Vec<Mon>, refi: usize, targets: Vec<bool>, cur: usize, step: usize,
     kind: SensorKind, sensor: Arc<Mutex<Option<Box<dyn Sensor>>>>, sensor_name: String, sensor_ok: bool, rig: Option<Arc<Mutex<Rig>>>,
     started: Instant, identify: Option<Instant>, visual: bool, live: bool,
-    web: Option<hue::web::Web>,
+    web: Option<hue::web::Web>, web_open: bool,
     bs: Arc<Mutex<BState>>, running: Arc<std::sync::atomic::AtomicBool>, hk_tid: u32,
     /// Геометрия окон патчей, зафиксированная при открытии: [x, y, w, h] — чтобы не дёргать окно каждый кадр.
     vp: HashMap<usize, [f32; 4]>,
@@ -267,17 +272,21 @@ impl App {
     fn new() -> App {
         let mons = monitors();
         let store = Store::load();
+        hue::i18n::set_en(match store.lang.as_deref() { Some(l) => l == "en", None => !hue::i18n::system_ru() });
         let refi = mons.iter().position(|m| m.id.starts_with("AUS") || m.title.contains("PA279")).or(mons.iter().position(|m| m.id == store.ref_id)).unwrap_or(0);
         let n = mons.len();
         let mut a = App { store: Arc::new(Mutex::new(store)), sh: Default::default(), targets: (0..n).map(|i| i != refi).collect(), mons, refi, cur: 0, step: 0,
             kind: if cfg!(windows) { SensorKind::Huey } else { SensorKind::Mock }, sensor: Default::default(), sensor_name: String::new(), sensor_ok: false, rig: None,
-            started: Instant::now(), identify: None, visual: false, live: false, web: None, bs: Default::default(), running: Default::default(), hk_tid: 0, vp: HashMap::new(), #[cfg(windows)] tray: None, frame: 0, hide_pending: false };
+            started: Instant::now(), identify: None, visual: false, live: false, web: None, web_open: false, bs: Default::default(), running: Default::default(), hk_tid: 0, vp: HashMap::new(), #[cfg(windows)] tray: None, frame: 0, hide_pending: false };
         a.cur = (0..n).find(|&i| a.targets[i]).unwrap_or(0);
         a.connect();
         for (i, m) in a.mons.iter().enumerate() { a.store.lock().unwrap().bright.mons.entry(m.id.clone()).or_insert(MonBright { managed: i != a.refi, ..Default::default() }); }
         if std::env::args().any(|x| x == "--daemon") { a.store.lock().unwrap().bright.enabled = true; a.step = 5; }
         if a.store.lock().unwrap().bright.enabled { a.start_daemon(); }
         a.start_hotkeys();
+        // для проверки: HUE_LANG=en, HUE_WEB=1 — открыть окно веб-эталона при старте
+        if let Ok(l) = std::env::var("HUE_LANG") { hue::i18n::set_en(l == "en") }
+        if std::env::var("HUE_WEB").is_ok() { a.web_open = true; a.web = hue::web::Web::start(0).ok(); }
         a
     }
     fn ramps(&self) -> Ramps { Ramps { rig: self.rig.clone(), devs: self.mons.iter().map(|m| m.dev.clone()).collect() } }
@@ -292,7 +301,7 @@ impl App {
             SensorKind::Huey => {
                 self.rig = None;
                 #[cfg(windows)] { Huey::open().map(|h| Box::new(h) as Box<dyn Sensor>) }
-                #[cfg(not(windows))] { Err(anyhow!("Huey доступен только в Windows")) }
+                #[cfg(not(windows))] { Err((if hue::i18n::en() { anyhow!("Huey works only on Windows") } else { anyhow!("Huey доступен только в Windows") })) }
             }
         };
         match r {
@@ -305,7 +314,7 @@ impl App {
         }
     }
     fn job(&self, ui: &egui::Context, name: &'static str, f: impl FnOnce(&mut Ctx, &Arc<Mutex<Store>>) -> Result<String> + Send + 'static) {
-        let Some(sensor) = self.sensor.lock().unwrap().take() else { self.sh.lock().unwrap().log("Датчик не подключён"); return };
+        let Some(sensor) = self.sensor.lock().unwrap().take() else { self.sh.lock().unwrap().log(hue::i18n::tr("Датчик не подключён", "Sensor not connected")); return };
         { let mut s = self.sh.lock().unwrap(); s.busy = true; s.stop = false; s.go = false; s.paused = false; s.rows.clear(); s.log(format!("{name}…")); }
         let (sh, slot, store) = (self.sh.clone(), self.sensor.clone(), self.store.clone());
         let mut sensor = sensor;
@@ -314,6 +323,7 @@ impl App {
         std::thread::spawn(move || {
             let r = f(&mut c, &store);
             c.show(vec![]);
+            if let Some(w) = &c.web { let mut w = w.lock().unwrap(); if w.used { w.used = false; w.progress = 0.0; w.phase(if r.is_ok() { "done" } else { "stopped" }) } }
             store.lock().unwrap().save();
             *slot.lock().unwrap() = Some(c.sensor);
             let mut s = sh.lock().unwrap();
@@ -325,7 +335,7 @@ impl App {
     fn start_reference(&self, ui: &egui::Context) {
         let (ri, rid) = (self.refi, self.mons[self.refi].id.clone());
         let need_cal = self.store.lock().unwrap().sensor.as_ref().map(|s| days(s.date) > 30.0).unwrap_or(true);
-        self.job(ui, "Эталон готов", move |c, st| {
+        self.job(ui, hue::i18n::tr("Эталон готов", "Reference ready"), move |c, st| {
             let a = if need_cal { do_sensor_cal(c, st, ri, &rid)? } else { String::new() };
             let b = do_reference(c, st, ri, &rid)?;
             Ok(format!("{a} {b}"))
@@ -333,14 +343,14 @@ impl App {
     }
     fn start_match(&self, ui: &egui::Context, i: usize) {
         let (tm, rn) = (self.mons[i].clone(), self.mons[self.refi].title.clone());
-        self.job(ui, "Монитор подогнан", move |c, st| {
+        self.job(ui, hue::i18n::tr("Монитор подогнан", "Monitor matched"), move |c, st| {
             let tip = do_match(c, st, i, &tm, &rn)?;
             let g = do_verify(c, st, i, &tm)?;
-            Ok(format!("Результат: {g}. {tip}"))
+            Ok((if hue::i18n::en() { format!("Result: {g}. {tip}") } else { format!("Результат: {g}. {tip}") }))
         });
     }
     fn start_live(&self, ui: &egui::Context, ti: usize) {
-        self.job(ui, "Подсказки для кнопок монитора", move |c, _| {
+        self.job(ui, hue::i18n::tr("Подсказки для кнопок монитора", "Hints for monitor buttons"), move |c, _| {
             c.ramps.set(ti, &vcgt_identity())?;
             c.gate(ti)?;
             c.show(vec![(ti, [255; 3])]);
@@ -354,7 +364,7 @@ impl App {
         let mut s = self.sh.lock().unwrap();
         let Some(t) = t else { return };
         let v = match mode { 0 => vec2v(&t.vcgt), 1 => vcgt_identity(), _ => vec2v(&t.backup) };
-        match self.ramps().set(i, &v) { Ok(_) => s.log(["Коррекция включена", "Коррекция выключена", "Возвращено как было"][mode as usize]), Err(e) => s.log(format!("Ошибка: {e}")) }
+        match self.ramps().set(i, &v) { Ok(_) => s.log([hue::i18n::tr("Коррекция включена", "Correction on"), hue::i18n::tr("Коррекция выключена", "Correction off"), hue::i18n::tr("Возвращено как было", "Restored as it was")][mode as usize]), Err(e) => s.log((if hue::i18n::en() { format!("Error: {e}") } else { format!("Ошибка: {e}") })) }
     }
     fn visual_update(&self) {
         let id = self.mons[self.cur].id.clone();
@@ -370,12 +380,12 @@ impl App {
     }
 }
 
-const STEPS: [&str; 6] = ["Подготовка", "Эталон", "Подгонка", "На глаз", "Готово", "☀ Яркость"];
+fn steps() -> [&'static str; 6] { [hue::i18n::tr("Подготовка", "Prepare"), hue::i18n::tr("Эталон", "Reference"), hue::i18n::tr("Подгонка", "Match"), hue::i18n::tr("На глаз", "By eye"), hue::i18n::tr("Готово", "Done"), hue::i18n::tr("☀ Яркость", "☀ Brightness")] }
 fn big(ui: &mut egui::Ui, t: &str) -> bool {
     ui.add(egui::Button::new(RichText::new(t).size(22.0).strong()).min_size(egui::vec2(320.0, 56.0)).fill(Color32::from_rgb(40, 110, 60))).clicked()
 }
 fn hint(ui: &mut egui::Ui, t: &str) { ui.label(RichText::new(t).size(17.0)); }
-fn grade_color(g: &str) -> Color32 { match g { "Отлично" => Color32::LIGHT_GREEN, "Хорошо" => Color32::from_rgb(200, 220, 90), _ => Color32::from_rgb(240, 170, 60) } }
+fn grade_color(g: &str) -> Color32 { if g == hue::i18n::tr("Отлично", "Excellent") { Color32::LIGHT_GREEN } else if g == hue::i18n::tr("Хорошо", "Good") { Color32::from_rgb(200, 220, 90) } else { Color32::from_rgb(240, 170, 60) } }
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
@@ -394,12 +404,25 @@ impl eframe::App for App {
         if busy || self.identify.is_some() { ctx.request_repaint_after(Duration::from_millis(100)) }
         // шаги сверху
         egui::TopBottomPanel::top("steps").show(ctx, |ui| { ui.add_space(6.0); ui.horizontal(|ui| {
-            for (i, s) in STEPS.iter().enumerate() {
+            for (i, s) in steps().iter().enumerate() {
                 let txt = RichText::new(format!(" {} {} ", i + 1, s)).size(18.0);
                 let txt = if i == self.step { txt.strong().color(Color32::WHITE).background_color(Color32::from_rgb(40, 110, 60)) } else { txt.color(Color32::GRAY) };
                 if ui.add_enabled(!busy, egui::Label::new(txt).sense(egui::Sense::click())).clicked() { self.step = i }
                 if i < 3 { ui.label(RichText::new("›").size(18.0).color(Color32::DARK_GRAY)); }
             }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let en = hue::i18n::en();
+                for (code, on) in [("EN", en), ("RU", !en)] {
+                    if ui.selectable_label(on, RichText::new(code).size(15.0)).clicked() && !on {
+                        hue::i18n::set_en(code == "EN");
+                        let mut st = self.store.lock().unwrap(); st.lang = Some(code.to_lowercase()); st.save();
+                    }
+                }
+                ui.add_space(12.0);
+                let online = self.web.as_ref().map(|w| { let s = w.state.lock().unwrap(); s.enabled && s.online() }).unwrap_or(false);
+                let txt = RichText::new(format!("📱 {}{}", tr("Веб-эталон", "Web reference"), if online { " ●" } else { "" })).size(16.0);
+                if ui.selectable_label(self.web_open, if online { txt.color(Color32::LIGHT_GREEN) } else { txt }).clicked() { self.web_open = !self.web_open }
+            });
         }); ui.add_space(6.0); });
         // строка состояния / управление измерением
         egui::TopBottomPanel::bottom("bar").show(ctx, |ui| { ui.add_space(6.0);
@@ -411,13 +434,13 @@ impl eframe::App for App {
                 drop(s);
                 let mut act = 0;
                 if wg {
-                    hint(ui, "Повесьте датчик на серый квадрат (он появился на нужном мониторе) и нажмите «Пуск».");
-                    ui.horizontal(|ui| { if big(ui, "▶  Пуск") { act = 1 } if ui.button(RichText::new("Отмена").size(18.0)).clicked() { act = 3 } });
+                    hint(ui, hue::i18n::tr("Повесьте датчик на серый квадрат (он появился на нужном мониторе) и нажмите «Пуск».", "Place the sensor on the grey square (it appeared on the right monitor) and press “Start”."));
+                    ui.horizontal(|ui| { if big(ui, hue::i18n::tr("▶  Пуск", "▶  Start")) { act = 1 } if ui.button(RichText::new(hue::i18n::tr("Отмена", "Cancel")).size(18.0)).clicked() { act = 3 } });
                 } else {
                     ui.add(egui::ProgressBar::new(pr).show_percentage().desired_height(22.0));
                     ui.label(RichText::new(stt).size(15.0));
-                    ui.horizontal(|ui| { if ui.button(RichText::new(if pz { "▶ Продолжить" } else { "⏸ Пауза" }).size(18.0)).clicked() { act = 2 }
-                        if ui.button(RichText::new("■ Остановить").size(18.0)).clicked() { act = 3 } });
+                    ui.horizontal(|ui| { if ui.button(RichText::new(if pz { hue::i18n::tr("▶ Продолжить", "▶ Resume") } else { hue::i18n::tr("⏸ Пауза", "⏸ Pause") }).size(18.0)).clicked() { act = 2 }
+                        if ui.button(RichText::new(hue::i18n::tr("■ Остановить", "■ Stop")).size(18.0)).clicked() { act = 3 } });
                 }
                 let mut s = self.sh.lock().unwrap();
                 match act { 1 => s.go = true, 2 => s.paused = !s.paused, 3 => s.stop = true, _ => {} }
@@ -425,6 +448,12 @@ impl eframe::App for App {
             ui.add_space(6.0);
         });
         egui::CentralPanel::default().show(ctx, |ui| { ui.add_space(10.0); ui.add_enabled_ui(!busy, |ui| self.screen(ui, ctx)); });
+        if self.web_open {
+            let mut open = true;
+            egui::Window::new(RichText::new(tr("📱 Веб-эталон: iPhone / iPad / Mac", "📱 Web reference: iPhone / iPad / Mac")).size(18.0))
+                .open(&mut open).resizable(false).collapsible(false).default_width(560.0).show(ctx, |ui| ui.add_enabled_ui(!busy, |ui| self.web_panel(ui, ctx)));
+            self.web_open = open;
+        }
         self.patch_windows(ctx);
     }
 }
@@ -433,57 +462,57 @@ impl App {
     fn screen(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         match self.step {
             0 => {
-                ui.heading(RichText::new("Подготовка").size(26.0));
-                if self.sensor_ok { ui.label(RichText::new(format!("✔ Датчик найден: {}", self.sensor_name)).size(17.0).color(Color32::LIGHT_GREEN)); }
+                ui.heading(RichText::new(hue::i18n::tr("Подготовка", "Prepare")).size(26.0));
+                if self.sensor_ok { ui.label(RichText::new((if hue::i18n::en() { format!("✔ Sensor found: {}", self.sensor_name) } else { format!("✔ Датчик найден: {}", self.sensor_name) })).size(17.0).color(Color32::LIGHT_GREEN)); }
                 else {
-                    ui.label(RichText::new("✖ Датчик не найден. Вставьте Huey в USB.").size(17.0).color(Color32::from_rgb(240, 120, 100)));
-                    ui.horizontal(|ui| { if ui.button("Найти снова").clicked() { self.kind = SensorKind::Huey; self.connect() }
-                        if ui.button("Попробовать без датчика (демо)").clicked() { self.kind = SensorKind::Mock; self.connect() } });
+                    ui.label(RichText::new(hue::i18n::tr("✖ Датчик не найден. Вставьте Huey в USB.", "✖ Sensor not found. Plug the Huey into USB.")).size(17.0).color(Color32::from_rgb(240, 120, 100)));
+                    ui.horizontal(|ui| { if ui.button(hue::i18n::tr("Найти снова", "Search again")).clicked() { self.kind = SensorKind::Huey; self.connect() }
+                        if ui.button(hue::i18n::tr("Попробовать без датчика (демо)", "Try without a sensor (demo)")).clicked() { self.kind = SensorKind::Mock; self.connect() } });
                 }
                 ui.add_space(10.0);
-                hint(ui, "Перед началом:");
+                hint(ui, hue::i18n::tr("Перед началом:", "Before you start:"));
                 let warm = self.started.elapsed().as_secs() / 60;
-                for t in ["• мониторы включены минимум 30 минут".to_string(), "• HDR и «Ночной свет» в Windows выключены".into(),
-                    "• ASUS в режиме sRGB, его настройки не трогаем".into(), "• в комнате приглушён свет".into(),
-                    format!("• программа открыта {warm} мин{}", if warm >= 30 { " ✔" } else { "" })] { hint(ui, &t); }
+                for t in [hue::i18n::tr("• мониторы включены минимум 30 минут", "• monitors have been on for at least 30 minutes").to_string(), hue::i18n::tr("• HDR и «Ночной свет» в Windows выключены", "• HDR and Night light are off in Windows").into(),
+                    hue::i18n::tr("• ASUS в режиме sRGB, его настройки не трогаем", "• ASUS is in sRGB mode, its settings stay untouched").into(), hue::i18n::tr("• в комнате приглушён свет", "• the room light is dimmed").into(),
+                    (if hue::i18n::en() { format!("• app has been open {warm} min{}", if warm >= 30 { " ✔" } else { "" }) } else { format!("• программа открыта {warm} мин{}", if warm >= 30 { " ✔" } else { "" }) })] { hint(ui, &t); }
                 ui.add_space(10.0);
-                hint(ui, "Мониторы:");
+                hint(ui, hue::i18n::tr("Мониторы:", "Monitors:"));
                 for i in 0..self.mons.len() {
                     ui.horizontal(|ui| {
                         let r = i == self.refi;
                         ui.label(RichText::new(format!("{}. {}", i + 1, self.mons[i].title)).size(17.0));
-                        ui.label(RichText::new(if r { "— эталон" } else { "— подгоняем" }).size(17.0).color(if r { Color32::GOLD } else { Color32::LIGHT_BLUE }));
-                        if !r && ui.button("сделать эталоном").clicked() { self.refi = i; self.targets = (0..self.mons.len()).map(|k| k != i).collect(); self.cur = (0..self.mons.len()).find(|&k| k != i).unwrap_or(0) }
+                        ui.label(RichText::new(if r { hue::i18n::tr("— эталон", "— reference") } else { hue::i18n::tr("— подгоняем", "— to match") }).size(17.0).color(if r { Color32::GOLD } else { Color32::LIGHT_BLUE }));
+                        if !r && ui.button(hue::i18n::tr("сделать эталоном", "make reference")).clicked() { self.refi = i; self.targets = (0..self.mons.len()).map(|k| k != i).collect(); self.cur = (0..self.mons.len()).find(|&k| k != i).unwrap_or(0) }
                     });
                 }
-                if ui.button("Какой монитор какой? (показать номера)").clicked() { self.identify = Some(Instant::now()) }
+                if ui.button(hue::i18n::tr("Какой монитор какой? (показать номера)", "Which monitor is which? (show numbers)")).clicked() { self.identify = Some(Instant::now()) }
                 ui.add_space(16.0);
-                if big(ui, "Далее  ›") { self.step = 1 }
+                if big(ui, hue::i18n::tr("Далее  ›", "Next  ›")) { self.step = 1 }
             }
             1 => {
-                ui.heading(RichText::new("Эталон").size(26.0));
+                ui.heading(RichText::new(hue::i18n::tr("Эталон", "Reference")).size(26.0));
                 let (ok, info) = { let s = self.store.lock().unwrap(); (s.ref_date > 0 && days(s.ref_date) < 7.0, s.sensor.as_ref().map(|x| (x.de_before, x.de_after))) };
-                hint(ui, &format!("Программа запомнит цвета монитора «{}» и заодно поправит ошибку датчика.", self.mons[self.refi].title));
-                hint(ui, "Займёт около 3 минут. Нажмите кнопку, повесьте датчик на серый квадрат на эталоне и нажмите «Пуск».");
+                hint(ui, &(if hue::i18n::en() { format!("The app will record the colours of “{}” and correct the sensor error along the way.", self.mons[self.refi].title) } else { format!("Программа запомнит цвета монитора «{}» и заодно поправит ошибку датчика.", self.mons[self.refi].title) }));
+                hint(ui, hue::i18n::tr("Займёт около 3 минут. Нажмите кнопку, повесьте датчик на серый квадрат на эталоне и нажмите «Пуск».", "Takes about 3 minutes. Press the button, place the sensor on the grey square on the reference and press “Start”."));
                 ui.add_space(12.0);
-                if big(ui, "Измерить эталон") { self.start_reference(ctx) }
+                if big(ui, hue::i18n::tr("Измерить эталон", "Measure reference")) { self.start_reference(ctx) }
                 if ok {
                     ui.add_space(10.0);
-                    ui.label(RichText::new("✔ Эталон измерен").size(18.0).color(Color32::LIGHT_GREEN));
-                    if let Some((b, a)) = info { ui.label(format!("Ошибка датчика до поправки {b:.1}, после {a:.1} (меньше — лучше)")); }
-                    if big(ui, "Далее  ›") { self.step = 2 }
+                    ui.label(RichText::new(hue::i18n::tr("✔ Эталон измерен", "✔ Reference measured")).size(18.0).color(Color32::LIGHT_GREEN));
+                    if let Some((b, a)) = info { ui.label((if hue::i18n::en() { format!("Sensor error before correction {b:.1}, after {a:.1} (lower is better)") } else { format!("Ошибка датчика до поправки {b:.1}, после {a:.1} (меньше — лучше)") })); }
+                    if big(ui, hue::i18n::tr("Далее  ›", "Next  ›")) { self.step = 2 }
                 }
                 ui.add_space(14.0);
                 ui.separator();
                 self.no_reference_ui(ui, ctx);
                 let rows = self.sh.lock().unwrap().rows.clone();
-                if !rows.is_empty() { ui.collapsing("Подробности измерения", |ui| dev_table(ui, "rows", rows.iter().rev().map(|(c, d, p)| (*c, format!("{d:.2}"), format!("{:+.1}% / {:+.1}% / {:+.1}%", p[0], p[1], p[2]))).collect())); }
+                if !rows.is_empty() { ui.collapsing(hue::i18n::tr("Подробности измерения", "Measurement details"), |ui| dev_table(ui, "rows", rows.iter().rev().map(|(c, d, p)| (*c, format!("{d:.2}"), format!("{:+.1}% / {:+.1}% / {:+.1}%", p[0], p[1], p[2]))).collect())); }
             }
             2 => {
-                ui.heading(RichText::new("Подгонка мониторов").size(26.0));
+                ui.heading(RichText::new(hue::i18n::tr("Подгонка мониторов", "Match monitors")).size(26.0));
                 let synth = self.store.lock().unwrap().synth_ref;
-                if synth { ui.label(RichText::new("Эталон — стандарт sRGB: подгоняются все мониторы.").color(Color32::GOLD)); }
-                hint(ui, "Нажмите «Подогнать», повесьте датчик на серый квадрат на этом мониторе и нажмите «Пуск». Около 5 минут на монитор.");
+                if synth { ui.label(RichText::new(hue::i18n::tr("Эталон — стандарт sRGB: подгоняются все мониторы.", "Reference is the sRGB standard: all monitors are matched.")).color(Color32::GOLD)); }
+                hint(ui, hue::i18n::tr("Нажмите «Подогнать», повесьте датчик на серый квадрат на этом мониторе и нажмите «Пуск». Около 5 минут на монитор.", "Press “Match”, place the sensor on the grey square on that monitor and press “Start”. About 5 minutes per monitor."));
                 ui.add_space(10.0);
                 let st = self.store.lock().unwrap().targets.clone();
                 for i in 0..self.mons.len() {
@@ -492,38 +521,38 @@ impl App {
                         ui.label(RichText::new(format!("{}. {}", i + 1, self.mons[i].title)).size(18.0));
                         match st.get(&self.mons[i].id).and_then(|t| t.verdict.as_ref()) {
                             Some(v) => { ui.label(RichText::new(format!("✔ {}", v.grade())).size(18.0).color(grade_color(v.grade()))); }
-                            None => { ui.label(RichText::new("не подогнан").size(18.0).color(Color32::GRAY)); }
+                            None => { ui.label(RichText::new(hue::i18n::tr("не подогнан", "not matched")).size(18.0).color(Color32::GRAY)); }
                         }
-                        if ui.add(egui::Button::new(RichText::new("Подогнать").size(18.0)).fill(Color32::from_rgb(40, 110, 60))).clicked() { self.cur = i; self.start_match(ctx, i) }
+                        if ui.add(egui::Button::new(RichText::new(hue::i18n::tr("Подогнать", "Match")).size(18.0)).fill(Color32::from_rgb(40, 110, 60))).clicked() { self.cur = i; self.start_match(ctx, i) }
                     });
                 }
                 ui.add_space(10.0);
-                ui.collapsing("Совет: сначала выровнять яркость кнопками монитора", |ui| {
-                    hint(ui, "Так результат будет плавнее. Нажмите «Показать подсказки», повесьте датчик и крутите яркость в меню монитора, пока не станет «✔».");
-                    if ui.button("Показать подсказки").clicked() { self.start_live(ctx, self.cur) }
+                ui.collapsing(hue::i18n::tr("Совет: сначала выровнять яркость кнопками монитора", "Tip: first even out brightness with the monitor buttons"), |ui| {
+                    hint(ui, hue::i18n::tr("Так результат будет плавнее. Нажмите «Показать подсказки», повесьте датчик и крутите яркость в меню монитора, пока не станет «✔».", "The result will be smoother. Press “Show hints”, place the sensor and adjust brightness in the monitor menu until you see “✔”."));
+                    if ui.button(hue::i18n::tr("Показать подсказки", "Show hints")).clicked() { self.start_live(ctx, self.cur) }
                     self.live_hints(ui);
                 });
                 ui.add_space(16.0);
-                if big(ui, "Далее  ›") { self.step = 3 }
+                if big(ui, hue::i18n::tr("Далее  ›", "Next  ›")) { self.step = 3 }
             }
             3 => {
-                ui.heading(RichText::new("Сравнение на глаз (по желанию)").size(26.0));
-                hint(ui, "Если белый на мониторах всё равно чуть отличается — подвиньте ползунки, пока они не станут одинаковыми.");
+                ui.heading(RichText::new(hue::i18n::tr("Сравнение на глаз (по желанию)", "Compare by eye (optional)")).size(26.0));
+                hint(ui, hue::i18n::tr("Если белый на мониторах всё равно чуть отличается — подвиньте ползунки, пока они не станут одинаковыми.", "If the white still differs slightly between monitors, move the sliders until they look the same."));
                 self.target_pick(ui);
-                ui.checkbox(&mut self.visual, RichText::new("Показать белые квадраты на обоих мониторах").size(17.0));
+                ui.checkbox(&mut self.visual, RichText::new(hue::i18n::tr("Показать белые квадраты на обоих мониторах", "Show white squares on both monitors")).size(17.0));
                 let id = self.mons[self.cur].id.clone();
                 let mut ch = false;
                 if let Some(t) = self.store.lock().unwrap().targets.get_mut(&id) {
-                    ch |= ui.add(egui::Slider::new(&mut t.warm, -5.0..=5.0).text("холоднее ← → теплее")).changed();
-                    ch |= ui.add(egui::Slider::new(&mut t.tint, -5.0..=5.0).text("розовее ← → зеленее")).changed();
-                } else { hint(ui, "Сначала подгоните этот монитор."); }
+                    ch |= ui.add(egui::Slider::new(&mut t.warm, -5.0..=5.0).text(hue::i18n::tr("холоднее ← → теплее", "cooler ← → warmer"))).changed();
+                    ch |= ui.add(egui::Slider::new(&mut t.tint, -5.0..=5.0).text(hue::i18n::tr("розовее ← → зеленее", "pinker ← → greener"))).changed();
+                } else { hint(ui, hue::i18n::tr("Сначала подгоните этот монитор.", "Match this monitor first.")); }
                 if ch { self.visual_update(); self.store.lock().unwrap().save(); }
                 ui.add_space(16.0);
-                if big(ui, "Далее  ›") { self.visual = false; self.step = 4 }
+                if big(ui, hue::i18n::tr("Далее  ›", "Next  ›")) { self.visual = false; self.step = 4 }
             }
             5 => self.bright_screen(ui, ctx),
             _ => {
-                ui.heading(RichText::new("Готово").size(26.0));
+                ui.heading(RichText::new(hue::i18n::tr("Готово", "Done")).size(26.0));
                 let st = self.store.lock().unwrap().targets.clone();
                 for i in 0..self.mons.len() {
                     if i == self.refi { continue }
@@ -531,22 +560,22 @@ impl App {
                         ui.label(RichText::new(format!("{}. {}", i + 1, self.mons[i].title)).size(18.0));
                         if let Some(t) = st.get(&self.mons[i].id) {
                             if let Some(v) = &t.verdict { ui.label(RichText::new(v.grade()).size(18.0).color(grade_color(v.grade()))); }
-                            if ui.button("Вкл").clicked() { self.set_ramp(i, 0) }
-                            if ui.button("Выкл (сравнить)").clicked() { self.set_ramp(i, 1) }
-                            if ui.button("Вернуть как было").clicked() { self.set_ramp(i, 2) }
-                        } else { ui.label("не подогнан"); }
+                            if ui.button(hue::i18n::tr("Вкл", "On")).clicked() { self.set_ramp(i, 0) }
+                            if ui.button(hue::i18n::tr("Выкл (сравнить)", "Off (compare)")).clicked() { self.set_ramp(i, 1) }
+                            if ui.button(hue::i18n::tr("Вернуть как было", "Restore as it was")).clicked() { self.set_ramp(i, 2) }
+                        } else { ui.label(hue::i18n::tr("не подогнан", "not matched")); }
                     });
                 }
                 ui.add_space(10.0);
-                hint(ui, "Повторяйте раз в месяц: датчик и мониторы со временем «плывут».");
-                if ui.button("Открыть папку с профилями и отчётами").clicked() { let _ = std::process::Command::new("explorer").arg(data_dir()).spawn(); }
+                hint(ui, hue::i18n::tr("Повторяйте раз в месяц: датчик и мониторы со временем «плывут».", "Repeat once a month: sensors and monitors drift over time."));
+                if ui.button(hue::i18n::tr("Открыть папку с профилями и отчётами", "Open the profiles and reports folder")).clicked() { let _ = std::process::Command::new("explorer").arg(data_dir()).spawn(); }
             }
         }
         ui.add_space(20.0);
-        ui.collapsing("Для опытных", |ui| self.expert(ui));
+        ui.collapsing(hue::i18n::tr("Для опытных", "Advanced"), |ui| self.expert(ui));
     }
     fn target_pick(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| { ui.label("Монитор:"); for i in 0..self.mons.len() { if i != self.refi { ui.radio_value(&mut self.cur, i, format!("{}. {}", i + 1, self.mons[i].title)); } } });
+        ui.horizontal(|ui| { ui.label(hue::i18n::tr("Монитор:", "Monitor:")); for i in 0..self.mons.len() { if i != self.refi { ui.radio_value(&mut self.cur, i, format!("{}. {}", i + 1, self.mons[i].title)); } } });
     }
     fn live_hints(&self, ui: &mut egui::Ui) {
         let live = self.sh.lock().unwrap().live;
@@ -556,31 +585,31 @@ impl App {
             let mi = inv(&rgb_to_xyz_matrix(SRGB, D65_XY)).unwrap();
             let (m, mr) = (mul(&mi, x.map(|v| v / x[1])), mul(&mi, r.map(|v| v / r[1])));
             let mut h = vec![];
-            if x[1] > r[1] * 1.05 { h.push("убавьте яркость".to_string()) } else if x[1] < r[1] * 0.95 { h.push("прибавьте яркость".into()) }
-            for (i, n) in ["красный", "зелёный", "синий"].iter().enumerate() { if m[i] / mr[i] > 1.01 { h.push(format!("убавьте {n}")) } }
-            ui.label(RichText::new(format!("Яркость {:.0}% от эталона", x[1] / r[1] * 100.0)).size(20.0));
-            ui.label(RichText::new(if h.is_empty() { "✔ отлично".into() } else { h.join(", ") }).size(22.0).color(Color32::LIGHT_GREEN));
+            if x[1] > r[1] * 1.05 { h.push(hue::i18n::tr("убавьте яркость", "lower brightness").to_string()) } else if x[1] < r[1] * 0.95 { h.push(hue::i18n::tr("прибавьте яркость", "raise brightness").into()) }
+            for (i, n) in [hue::i18n::tr("красный", "red"), hue::i18n::tr("зелёный", "green"), hue::i18n::tr("синий", "blue")].iter().enumerate() { if m[i] / mr[i] > 1.01 { h.push((if hue::i18n::en() { format!("lower {n}") } else { format!("убавьте {n}") })) } }
+            ui.label(RichText::new((if hue::i18n::en() { format!("Luminance {:.0}% of reference", x[1] / r[1] * 100.0) } else { format!("Яркость {:.0}% от эталона", x[1] / r[1] * 100.0) })).size(20.0));
+            ui.label(RichText::new(if h.is_empty() { hue::i18n::tr("✔ отлично", "✔ perfect").into() } else { h.join(", ") }).size(22.0).color(Color32::LIGHT_GREEN));
         }
     }
     fn expert(&mut self, ui: &mut egui::Ui) {
-        ui.label(format!("Датчик: {}", self.sensor_name));
-        ui.horizontal(|ui| { ui.radio_value(&mut self.kind, SensorKind::Huey, "Huey"); ui.radio_value(&mut self.kind, SensorKind::Mock, "Демо"); if ui.button("Переподключить").clicked() { self.connect() } });
+        ui.label((if hue::i18n::en() { format!("Sensor: {}", self.sensor_name) } else { format!("Датчик: {}", self.sensor_name) }));
+        ui.horizontal(|ui| { ui.radio_value(&mut self.kind, SensorKind::Huey, "Huey"); ui.radio_value(&mut self.kind, SensorKind::Mock, hue::i18n::tr("Демо", "Demo")); if ui.button(hue::i18n::tr("Переподключить", "Reconnect")).clicked() { self.connect() } });
         let mut st = self.store.lock().unwrap();
-        ui.add(egui::Slider::new(&mut st.patch_mm, 60.0..=300.0).text("размер окна по умолчанию, мм"));
-        ui.horizontal(|ui| { ui.label("Скорость замера:"); ui.radio_value(&mut st.precise, false, "быстро"); ui.radio_value(&mut st.precise, true, "точно (медленнее, лучше для тёмных)"); });
-        ui.add(egui::Slider::new(&mut st.delay_ms, 50..=2000).text("пауза на отклик матрицы, мс"));
-        ui.add(egui::Slider::new(&mut st.iters, 1..=5).text("проходов подгонки"));
-        egui::ComboBox::from_label("Режим эталона").selected_text(st.primaries.clone()).show_ui(ui, |ui| {
+        ui.add(egui::Slider::new(&mut st.patch_mm, 60.0..=300.0).text(hue::i18n::tr("размер окна по умолчанию, мм", "default window size, mm")));
+        ui.horizontal(|ui| { ui.label(hue::i18n::tr("Скорость замера:", "Measurement speed:")); ui.radio_value(&mut st.precise, false, hue::i18n::tr("быстро", "fast")); ui.radio_value(&mut st.precise, true, hue::i18n::tr("точно (медленнее, лучше для тёмных)", "precise (slower, better for dark patches)")); });
+        ui.add(egui::Slider::new(&mut st.delay_ms, 50..=2000).text(hue::i18n::tr("пауза на отклик матрицы, мс", "panel response delay, ms")));
+        ui.add(egui::Slider::new(&mut st.iters, 1..=5).text(hue::i18n::tr("проходов подгонки", "matching passes")));
+        egui::ComboBox::from_label(hue::i18n::tr("Режим эталона", "Reference mode")).selected_text(st.primaries.clone()).show_ui(ui, |ui| {
             ui.selectable_value(&mut st.primaries, "sRGB".to_string(), "sRGB"); ui.selectable_value(&mut st.primaries, "P3".to_string(), "DCI-P3"); });
-        ui.label("Паспорт эталона:"); ui.text_edit_multiline(&mut st.passport);
-        if let Some(s) = &st.sensor { ui.label(format!("Поправка датчика: {:.0} дн., гамма эталона {:.2}, ΔE {:.2} → {:.2}", days(s.date), s.gamma, s.de_before, s.de_after)); }
-        let force = ui.button("Пересчитать поправку датчика при следующем измерении эталона").clicked();
+        ui.label(hue::i18n::tr("Паспорт эталона:", "Reference passport:")); ui.text_edit_multiline(&mut st.passport);
+        if let Some(s) = &st.sensor { ui.label((if hue::i18n::en() { format!("Sensor correction: {:.0} d, reference gamma {:.2}, ΔE {:.2} → {:.2}", days(s.date), s.gamma, s.de_before, s.de_after) } else { format!("Поправка датчика: {:.0} дн., гамма эталона {:.2}, ΔE {:.2} → {:.2}", days(s.date), s.gamma, s.de_before, s.de_after) })); }
+        let force = ui.button(hue::i18n::tr("Пересчитать поправку датчика при следующем измерении эталона", "Recompute sensor correction at next reference measurement")).clicked();
         if force { if let Some(s) = st.sensor.as_mut() { s.date = 0 } }
         for l in self.sh.lock().unwrap().log.iter().rev().take(8) { ui.label(RichText::new(l).small()); }
     }
     fn patch_windows(&mut self, ctx: &egui::Context) {
         let mut items: Vec<(usize, [u8; 3], String)> = self.sh.lock().unwrap().patches.iter().map(|&(m, c)| (m, c, format!("RGB {} {} {}", c[0], c[1], c[2]))).collect();
-        if self.visual && self.step == 3 { items = vec![(self.refi, [255; 3], "Эталон".into()), (self.cur, [255; 3], "Подгоняемый".into())] }
+        if self.visual && self.step == 3 { items = vec![(self.refi, [255; 3], hue::i18n::tr("Эталон", "Reference").into()), (self.cur, [255; 3], hue::i18n::tr("Подгоняемый", "Matched monitor").into())] }
         if let Some(t) = self.identify {
             if t.elapsed().as_secs() > 3 { self.identify = None } else { items = (0..self.mons.len()).map(|i| (i, [40, 40, 40], format!("{}", i + 1))).collect() }
         }
@@ -601,9 +630,9 @@ impl App {
                 let [x, y] = if big { [cx - w / 2.0, cy - h / 2.0] } else { st.winpos.get(&mon.id).copied().unwrap_or([cx - w / 2.0, cy - h / 2.0]) };
                 [x, y, w, h]
             });
-            let label = if waiting { "Повесьте датчик сюда. Не помещается — растяните окно за край".to_string() } else { label };
+            let label = if waiting { hue::i18n::tr("Повесьте датчик сюда. Не помещается — растяните окно за край", "Place the sensor here. Doesn’t fit? Drag the window edge").to_string() } else { label };
             let mut geo = None;
-            ctx.show_viewport_immediate(ViewportId::from_hash_of(("patch", m)), ViewportBuilder::default().with_title("HUE — потяните за край, чтобы увеличить")
+            ctx.show_viewport_immediate(ViewportId::from_hash_of(("patch", m)), ViewportBuilder::default().with_title(hue::i18n::tr("HUE — потяните за край, чтобы увеличить", "HUE — drag the edge to enlarge"))
                 .with_inner_size([g[2], g[3]]).with_position([g[0], g[1]]).with_min_inner_size([200.0, 236.0]).with_resizable(true)
                 .with_window_level(egui::WindowLevel::AlwaysOnTop), |c, _| {
                 geo = c.input(|i| { let v = i.viewport(); v.outer_rect.zip(v.inner_rect) });
@@ -648,17 +677,17 @@ fn sensor_view(ui: &mut egui::Ui, (rgb, x, exp, wy): ([u8; 3], V3, Option<V3>, f
             let (r, _) = ui.allocate_exact_size(egui::vec2(90.0, 56.0), egui::Sense::hover());
             ui.painter().rect_filled(r, 4.0, c); ui.painter().rect_stroke(r, 4.0, egui::Stroke::new(1.0f32, Color32::GRAY), egui::StrokeKind::Inside);
             ui.label(RichText::new(t).small()); }); };
-        sw(ui, Color32::from_rgb(rgb[0], rgb[1], rgb[2]), "на экране");
-        sw(ui, to_srgb(x, wy), "видит датчик");
-        if let Some(e) = exp { sw(ui, to_srgb(e, wy), "должно быть"); }
+        sw(ui, Color32::from_rgb(rgb[0], rgb[1], rgb[2]), hue::i18n::tr("на экране", "on screen"));
+        sw(ui, to_srgb(x, wy), hue::i18n::tr("видит датчик", "sensor sees"));
+        if let Some(e) = exp { sw(ui, to_srgb(e, wy), hue::i18n::tr("должно быть", "should be")); }
         ui.vertical(|ui| {
             let xy = xyz_to_xy(x);
-            ui.label(RichText::new(format!("Яркость {:.1} кд/м²", x[1])).size(16.0));
+            ui.label(RichText::new((if hue::i18n::en() { format!("Luminance {:.1} cd/m²", x[1]) } else { format!("Яркость {:.1} кд/м²", x[1]) })).size(16.0));
             ui.label(format!("x {:.4}  y {:.4}  ·  {:.0} K", xy[0], xy[1], cct(xy)));
             if let Some(e) = exp {
                 let d = de_xyz(e, x, xy_to_xyz(D65_XY, wy));
                 let p = [0, 1, 2].map(|i| if e[i].abs() > 1e-6 { (x[i] / e[i] - 1.0) * 100.0 } else { 0.0 });
-                ui.label(RichText::new(format!("Отличие ΔE {d:.2}  ·  X {:+.1}%  Y {:+.1}%  Z {:+.1}%", p[0], p[1], p[2]))
+                ui.label(RichText::new((if hue::i18n::en() { format!("Difference ΔE {d:.2}  ·  X {:+.1}%  Y {:+.1}%  Z {:+.1}%", p[0], p[1], p[2]) } else { format!("Отличие ΔE {d:.2}  ·  X {:+.1}%  Y {:+.1}%  Z {:+.1}%", p[0], p[1], p[2]) }))
                     .size(16.0).color(if d < 1.0 { Color32::LIGHT_GREEN } else if d < 3.0 { Color32::from_rgb(230, 210, 90) } else { Color32::from_rgb(240, 140, 90) }));
             }
         });
@@ -667,7 +696,7 @@ fn sensor_view(ui: &mut egui::Ui, (rgb, x, exp, wy): ([u8; 3], V3, Option<V3>, f
 
 fn dev_table(ui: &mut egui::Ui, id: &str, rows: Vec<([u8; 3], String, String)>) {
     egui::ScrollArea::vertical().id_salt(id).max_height(260.0).show(ui, |ui| egui::Grid::new(id).striped(true).show(ui, |ui| {
-        ui.label(""); ui.label("RGB"); ui.label("ΔE2000"); ui.label("Отклонение X / Y / Z"); ui.end_row();
+        ui.label(""); ui.label("RGB"); ui.label("ΔE2000"); ui.label(hue::i18n::tr("Отклонение X / Y / Z", "Deviation X / Y / Z")); ui.end_row();
         for (c, a, b) in rows {
             let (r, _) = ui.allocate_exact_size(egui::vec2(28.0, 16.0), egui::Sense::hover());
             ui.painter().rect_filled(r, 2.0, Color32::from_rgb(c[0], c[1], c[2]));
@@ -679,7 +708,7 @@ fn dev_table(ui: &mut egui::Ui, id: &str, rows: Vec<([u8; 3], String, String)>) 
 fn main() -> eframe::Result {
     let daemon = std::env::args().any(|x| x == "--daemon");
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).expect("icon");
-    let opts = eframe::NativeOptions { viewport: ViewportBuilder::default().with_icon(icon.clone()).with_inner_size([900.0, 680.0]).with_title("HUE — одинаковый цвет на всех мониторах"), ..Default::default() };
+    let opts = eframe::NativeOptions { viewport: ViewportBuilder::default().with_icon(icon.clone()).with_inner_size([900.0, 680.0]).with_title(hue::i18n::tr("HUE — одинаковый цвет на всех мониторах", "HUE — the same colour on every monitor")), ..Default::default() };
     eframe::run_native("HUE", opts, Box::new(|cc| {
         let mut v = egui::Visuals::dark();
         v.panel_fill = Color32::from_gray(32); v.window_fill = Color32::from_gray(32);
@@ -774,12 +803,12 @@ impl App {
                 bs.lock().unwrap().kick = true;
             });
             self.hk_tid = tid;
-            if !bad.is_empty() { self.sh.lock().unwrap().log(format!("Не удалось назначить клавиши: {} (заняты другой программой или неверная запись)", bad.join(", "))) }
+            if !bad.is_empty() { self.sh.lock().unwrap().log((if hue::i18n::en() { format!("Could not assign keys: {} (taken by another app or invalid)", bad.join(", ")) } else { format!("Не удалось назначить клавиши: {} (заняты другой программой или неверная запись)", bad.join(", ")) })) }
         }
     }
     fn start_bright_cal(&self, ui: &egui::Context, which: Vec<usize>) {
         let (mons, rig) = (self.mons.clone(), self.rig.clone());
-        self.job(ui, "Калибровка яркости", move |c, st| {
+        self.job(ui, hue::i18n::tr("Калибровка яркости", "Brightness calibration"), move |c, st| {
             let corr = st.lock().unwrap().corr();
             let levels = [0u32, 20, 40, 60, 80, 100];
             c.total = levels.len() * which.len();
@@ -796,7 +825,7 @@ impl App {
                     std::thread::sleep(Duration::from_millis(1500)); // подсветка устанавливается
                     let y = mul(&corr, c.read(1)?)[1];
                     { let mut s = c.sh.lock().unwrap(); c.done += 1; s.progress = c.done as f32 / c.total as f32;
-                      s.status = format!("Яркость «{}»: ползунок {v} → {y:.0} кд/м² ({}/{})", m.title, k + 1, levels.len()); }
+                      s.status = (if hue::i18n::en() { format!("Brightness “{}”: slider {v} → {y:.0} cd/m² ({}/{})", m.title, k + 1, levels.len()) } else { format!("Яркость «{}»: ползунок {v} → {y:.0} кд/м² ({}/{})", m.title, k + 1, levels.len()) }); }
                     tab.push((v, y));
                 }
                 set_backlight(&rig, i, &m.dev, orig)?;
@@ -806,72 +835,73 @@ impl App {
         });
     }
     fn bright_screen(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.heading(RichText::new("Авто-яркость").size(26.0));
-        hint(ui, "Программа меряет свет в комнате датчиком Huey и сама меняет яркость подсветки всех мониторов (через DDC/CI), чтобы они светили одинаково.");
-        ui.label(RichText::new("Положите Huey лицом в комнату (не на экран). В меню мониторов должен быть включён DDC/CI.").color(Color32::from_rgb(230, 200, 120)));
+        ui.heading(RichText::new(hue::i18n::tr("Авто-яркость", "Auto brightness")).size(26.0));
+        hint(ui, hue::i18n::tr("Программа меряет свет в комнате датчиком Huey и сама меняет яркость подсветки всех мониторов (через DDC/CI), чтобы они светили одинаково.", "The app measures room light with the Huey sensor and adjusts the backlight of every monitor (via DDC/CI) so they all glow the same."));
+        ui.label(RichText::new(hue::i18n::tr("Положите Huey лицом в комнату (не на экран). В меню мониторов должен быть включён DDC/CI.", "Lay the Huey facing the room (not on a screen). DDC/CI must be enabled in each monitor’s menu.")).color(Color32::from_rgb(230, 200, 120)));
         ui.add_space(8.0);
         let (mut en, mut au) = { let b = &self.store.lock().unwrap().bright; (b.enabled, b.autostart) };
         ui.horizontal(|ui| {
-            if ui.checkbox(&mut en, RichText::new("Включить авто-яркость").size(18.0)).changed() {
+            if ui.checkbox(&mut en, RichText::new(hue::i18n::tr("Включить авто-яркость", "Enable auto brightness")).size(18.0)).changed() {
                 self.store.lock().unwrap().bright.enabled = en;
                 if en { self.start_daemon() } else { self.stop_daemon() }
                 self.store.lock().unwrap().save();
             }
-            if ui.checkbox(&mut au, RichText::new("Запускать вместе с Windows").size(18.0)).changed() {
+            if ui.checkbox(&mut au, RichText::new(hue::i18n::tr("Запускать вместе с Windows", "Start with Windows")).size(18.0)).changed() {
                 self.store.lock().unwrap().bright.autostart = au;
-                #[cfg(windows)] if let Err(e) = hue::winbright::set_autostart(au) { self.sh.lock().unwrap().log(format!("Автозапуск: {e}")) }
+                #[cfg(windows)] if let Err(e) = hue::winbright::set_autostart(au) { self.sh.lock().unwrap().log((if hue::i18n::en() { format!("Autostart: {e}") } else { format!("Автозапуск: {e}") })) }
                 self.store.lock().unwrap().save();
             }
         });
         { let st = self.bs.lock().unwrap(); let b = &self.store.lock().unwrap().bright;
-          ui.label(RichText::new(format!("Свет в комнате: {}   ·   цель: {:.0} кд/м²   ·   режим: {}   ·   ручная поправка {:+.0}%",
-            st.ema.map(|l| format!("{l:.0} лк")).unwrap_or("—".into()), st.target, if b.auto { "авто" } else { "вручную" }, (b.offset - 1.0) * 100.0)).size(17.0));
+          ui.label(RichText::new((if hue::i18n::en() { format!("Room light: {}   ·   target: {:.0} cd/m²   ·   mode: {}   ·   manual offset {:+.0}%",
+            st.ema.map(|l| (if hue::i18n::en() { format!("{l:.0} lx") } else { format!("{l:.0} лк") })).unwrap_or("—".into()), st.target, if b.auto { hue::i18n::tr("авто", "auto") } else { hue::i18n::tr("вручную", "manual") }, (b.offset - 1.0) * 100.0) } else { format!("Свет в комнате: {}   ·   цель: {:.0} кд/м²   ·   режим: {}   ·   ручная поправка {:+.0}%",
+            st.ema.map(|l| (if hue::i18n::en() { format!("{l:.0} lx") } else { format!("{l:.0} лк") })).unwrap_or("—".into()), st.target, if b.auto { hue::i18n::tr("авто", "auto") } else { hue::i18n::tr("вручную", "manual") }, (b.offset - 1.0) * 100.0) })).size(17.0));
           if !st.msg.is_empty() { ui.colored_label(Color32::from_rgb(240, 140, 90), &st.msg); } }
         ui.add_space(8.0);
-        hint(ui, "Мониторы:");
+        hint(ui, hue::i18n::tr("Мониторы:", "Monitors:"));
         let mut cal = None;
         egui::Grid::new("bm").striped(true).show(ui, |ui| {
-            ui.label("Управлять"); ui.label("Монитор"); ui.label("Яркость (DDC)"); ui.label("Калибровка"); ui.label(""); ui.end_row();
+            ui.label(hue::i18n::tr("Управлять", "Control")); ui.label(hue::i18n::tr("Монитор", "Monitor")); ui.label(hue::i18n::tr("Яркость (DDC)", "Brightness (DDC)")); ui.label(hue::i18n::tr("Калибровка", "Calibration")); ui.label(""); ui.end_row();
             for (i, m) in self.mons.iter().enumerate() {
                 let mut s = self.store.lock().unwrap();
                 let mb = s.bright.mons.entry(m.id.clone()).or_default();
                 ui.checkbox(&mut mb.managed, "");
-                ui.label(format!("{}. {}{}", i + 1, m.title, if i == self.refi { " (эталон)" } else { "" }));
+                ui.label(format!("{}. {}{}", i + 1, m.title, if i == self.refi { hue::i18n::tr(" (эталон)", " (reference)") } else { "" }));
                 ui.label(self.bs.lock().unwrap().vals.get(&m.id).or(mb.last.as_ref()).map(|v| v.to_string()).unwrap_or("—".into()));
-                ui.label(if mb.table.len() >= 2 { format!("✔ {:.0}–{:.0} кд/м²", mb.table.first().unwrap().1, mb.table.last().unwrap().1) } else { "нет — яркость будет примерной".into() });
-                if ui.button("Калибровать").clicked() { cal = Some(vec![i]) }
+                ui.label(if mb.table.len() >= 2 { (if hue::i18n::en() { format!("✔ {:.0}–{:.0} cd/m²", mb.table.first().unwrap().1, mb.table.last().unwrap().1) } else { format!("✔ {:.0}–{:.0} кд/м²", mb.table.first().unwrap().1, mb.table.last().unwrap().1) }) } else { hue::i18n::tr("нет — яркость будет примерной", "no — brightness will be approximate").into() });
+                if ui.button(hue::i18n::tr("Калибровать", "Calibrate")).clicked() { cal = Some(vec![i]) }
                 ui.end_row();
             }
         });
         if let Some(r) = self.mons.get(self.refi) {
             if self.store.lock().unwrap().bright.mons.get(&r.id).map(|m| m.managed).unwrap_or(false) {
-                ui.colored_label(Color32::from_rgb(230, 200, 120), "Внимание: цвет подгонялся при яркости ASUS 50. Если яркость эталона будет меняться, оттенки на других мониторах могут немного разойтись.");
+                ui.colored_label(Color32::from_rgb(230, 200, 120), hue::i18n::tr("Внимание: цвет подгонялся при яркости ASUS 50. Если яркость эталона будет меняться, оттенки на других мониторах могут немного разойтись.", "Note: colours were matched at ASUS brightness 50. If the reference brightness changes, shades on other monitors may drift slightly."));
             }
         }
-        if ui.button(RichText::new("Калибровать яркость всех мониторов").size(17.0)).clicked() { cal = Some((0..self.mons.len()).filter(|&i| self.store.lock().unwrap().bright.mons.get(&self.mons[i].id).map(|m| m.managed).unwrap_or(false)).collect()) }
-        ui.label(RichText::new("Калибровка: повесьте датчик на белый квадрат, нажмите «Пуск» — программа проверит 6 уровней яркости (≈10 с на монитор). Затем верните датчик лицом в комнату.").small());
+        if ui.button(RichText::new(hue::i18n::tr("Калибровать яркость всех мониторов", "Calibrate brightness of all monitors")).size(17.0)).clicked() { cal = Some((0..self.mons.len()).filter(|&i| self.store.lock().unwrap().bright.mons.get(&self.mons[i].id).map(|m| m.managed).unwrap_or(false)).collect()) }
+        ui.label(RichText::new(hue::i18n::tr("Калибровка: повесьте датчик на белый квадрат, нажмите «Пуск» — программа проверит 6 уровней яркости (≈10 с на монитор). Затем верните датчик лицом в комнату.", "Calibration: place the sensor on the white square and press “Start” — the app checks 6 brightness levels (≈10 s per monitor). Then turn the sensor back to face the room.")).small());
         if let Some(w) = cal { self.start_bright_cal(ctx, w) }
         ui.add_space(8.0);
         let mut kick = false; let mut keys = false;
-        ui.collapsing("Настройки", |ui| {
+        ui.collapsing(hue::i18n::tr("Настройки", "Settings"), |ui| {
             let mut s = self.store.lock().unwrap();
             let b = &mut s.bright;
-            kick |= ui.checkbox(&mut b.auto, "Автоматически по освещённости (иначе — только с клавиатуры)").changed();
-            ui.label("В темноте:");
-            ui.horizontal(|ui| { kick |= ui.add(egui::Slider::new(&mut b.lux_lo, 0.5..=50.0).text("лк и меньше →")).changed(); kick |= ui.add(egui::Slider::new(&mut b.nits_lo, 20.0..=200.0).text("кд/м²")).changed(); });
-            ui.label("При ярком свете:");
-            ui.horizontal(|ui| { kick |= ui.add(egui::Slider::new(&mut b.lux_hi, 50.0..=2000.0).logarithmic(true).text("лк и больше →")).changed(); kick |= ui.add(egui::Slider::new(&mut b.nits_hi, 60.0..=400.0).text("кд/м²")).changed(); });
-            ui.add(egui::Slider::new(&mut b.interval_s, 1..=60).text("опрос датчика, с"));
-            ui.add(egui::Slider::new(&mut b.smooth, 0.05..=1.0).text("сглаживание (меньше — плавнее)"));
-            ui.add(egui::Slider::new(&mut b.step_pct, 2.0..=30.0).text("шаг клавиш, %"));
-            if ui.button("Сбросить ручную поправку").clicked() { b.offset = 1.0; kick = true }
+            kick |= ui.checkbox(&mut b.auto, hue::i18n::tr("Автоматически по освещённости (иначе — только с клавиатуры)", "Automatic by room light (otherwise keyboard only)")).changed();
+            ui.label(hue::i18n::tr("В темноте:", "In the dark:"));
+            ui.horizontal(|ui| { kick |= ui.add(egui::Slider::new(&mut b.lux_lo, 0.5..=50.0).text(hue::i18n::tr("лк и меньше →", "lx and less →"))).changed(); kick |= ui.add(egui::Slider::new(&mut b.nits_lo, 20.0..=200.0).text(hue::i18n::tr("кд/м²", "cd/m²"))).changed(); });
+            ui.label(hue::i18n::tr("При ярком свете:", "In bright light:"));
+            ui.horizontal(|ui| { kick |= ui.add(egui::Slider::new(&mut b.lux_hi, 50.0..=2000.0).logarithmic(true).text(hue::i18n::tr("лк и больше →", "lx and more →"))).changed(); kick |= ui.add(egui::Slider::new(&mut b.nits_hi, 60.0..=400.0).text(hue::i18n::tr("кд/м²", "cd/m²"))).changed(); });
+            ui.add(egui::Slider::new(&mut b.interval_s, 1..=60).text(hue::i18n::tr("опрос датчика, с", "sensor polling, s")));
+            ui.add(egui::Slider::new(&mut b.smooth, 0.05..=1.0).text(hue::i18n::tr("сглаживание (меньше — плавнее)", "smoothing (lower is smoother)")));
+            ui.add(egui::Slider::new(&mut b.step_pct, 2.0..=30.0).text(hue::i18n::tr("шаг клавиш, %", "key step, %")));
+            if ui.button(hue::i18n::tr("Сбросить ручную поправку", "Reset manual offset")).clicked() { b.offset = 1.0; kick = true }
             ui.separator();
-            ui.label("Клавиши (глобальные, работают в любой программе):");
-            for (t, k) in [("Ярче", &mut b.key_up), ("Темнее", &mut b.key_down), ("Авто вкл/выкл", &mut b.key_auto)] {
+            ui.label(hue::i18n::tr("Клавиши (глобальные, работают в любой программе):", "Keys (global, work in any app):"));
+            for (t, k) in [(hue::i18n::tr("Ярче", "Brighter"), &mut b.key_up), (hue::i18n::tr("Темнее", "Dimmer"), &mut b.key_down), (hue::i18n::tr("Авто вкл/выкл", "Auto on/off"), &mut b.key_auto)] {
                 ui.horizontal(|ui| { ui.label(t); ui.text_edit_singleline(k); });
             }
-            keys = ui.button("Применить клавиши").clicked();
-            ui.label(RichText::new("MX Keys: клавиши яркости приходят как F13 (темнее) и F14 (ярче) — они уже назначены и управляют всеми мониторами. Если наоборот — поменяйте местами.").small());
+            keys = ui.button(hue::i18n::tr("Применить клавиши", "Apply keys")).clicked();
+            ui.label(RichText::new(hue::i18n::tr("MX Keys: клавиши яркости приходят как F13 (темнее) и F14 (ярче) — они уже назначены и управляют всеми мониторами. Если наоборот — поменяйте местами.", "MX Keys: brightness keys arrive as F13 (dimmer) and F14 (brighter) — they are already assigned and control all monitors. If reversed, swap them.")).small());
         });
         if kick { self.bs.lock().unwrap().kick = true; self.store.lock().unwrap().save(); }
         if keys { self.store.lock().unwrap().save(); self.start_hotkeys(); }
@@ -895,8 +925,8 @@ mod tray {
     }
     pub fn create(rgba: Vec<u8>, w: u32, h: u32) -> Option<TrayIcon> {
         let menu = Menu::new();
-        let open = MenuItem::with_id("open", "Открыть HUE", true, None);
-        let quit = MenuItem::with_id("quit", "Выход", true, None);
+        let open = MenuItem::with_id("open", hue::i18n::tr("Открыть HUE", "Open HUE"), true, None);
+        let quit = MenuItem::with_id("quit", hue::i18n::tr("Выход", "Quit"), true, None);
         menu.append(&open).ok()?;
         menu.append(&quit).ok()?;
         MenuEvent::set_event_handler(Some(std::sync::Arc::new(|e: MenuEvent| {
@@ -906,14 +936,14 @@ mod tray {
             TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } | TrayIconEvent::DoubleClick { button: MouseButton::Left, .. } => show(true),
             _ => {}
         }));
-        TrayIconBuilder::new().with_icon(Icon::from_rgba(rgba, w, h).ok()?).with_tooltip("HUE — одинаковый цвет и авто-яркость")
+        TrayIconBuilder::new().with_icon(Icon::from_rgba(rgba, w, h).ok()?).with_tooltip(hue::i18n::tr("HUE — одинаковый цвет и авто-яркость", "HUE — same colour and auto brightness"))
             .with_menu(Box::new(menu)).with_menu_on_left_click(false).build().ok()
     }
 }
 
 // ================= Нет эталонного монитора: экран Apple через веб + стандарт sRGB =================
 fn device_name(agent: &str) -> &'static str {
-    if agent.contains("iPhone") { "iPhone" } else if agent.contains("iPad") { "iPad" } else if agent.contains("Macintosh") { "Mac / iPad" } else if agent.contains("Android") { "Android" } else { "устройство" }
+    if agent.contains("iPhone") { "iPhone" } else if agent.contains("iPad") { "iPad" } else if agent.contains("Macintosh") { "Mac / iPad" } else if agent.contains("Android") { "Android" } else { hue::i18n::tr("устройство", "device") }
 }
 fn qr(ui: &mut egui::Ui, text: &str, px: f32) {
     let Ok(code) = qrcode::QrCode::new(text) else { return };
@@ -931,54 +961,87 @@ fn qr(ui: &mut egui::Ui, text: &str, px: f32) {
     }
 }
 impl App {
-    fn no_reference_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.collapsing(RichText::new("Нет откалиброванного монитора? Эталон — экран iPhone / iPad / Mac").size(18.0), |ui| {
-            hint(ui, "Шаг А. Калибровка датчика по экрану Apple. У iPhone, iPad и Mac экраны настроены на заводе, а Safari показывает цвета страницы в стандарте sRGB.");
-            if self.web.is_none() {
-                if big(ui, "Включить веб-страницу") {
-                    match hue::web::Web::start(8765).or_else(|_| hue::web::Web::start(0)) {
-                        Ok(w) => self.web = Some(w),
-                        Err(e) => self.sh.lock().unwrap().log(format!("Веб-страница не запустилась: {e}")),
-                    }
-                }
-                ui.label(RichText::new("Windows может спросить разрешение для сети — разрешите для «Частных сетей».").small());
-            }
-            if let Some(w) = &self.web {
-                let urls = w.urls();
-                let (online, agent) = { let s = w.state.lock().unwrap(); (s.online(), s.agent.clone()) };
-                ui.horizontal(|ui| {
-                    if let Some(u) = urls.first() { qr(ui, u, 170.0); }
-                    ui.vertical(|ui| {
-                        hint(ui, "Откройте на устройстве (телефон и ПК в одной Wi-Fi-сети):");
-                        for u in &urls { ui.label(RichText::new(u).size(22.0).strong().color(Color32::LIGHT_BLUE)); }
-                        ui.label("или наведите камеру iPhone на QR-код.");
-                        ui.add_space(6.0);
-                        if online { ui.label(RichText::new(format!("✔ Подключено: {}", device_name(&agent))).size(18.0).color(Color32::LIGHT_GREEN)); }
-                        else { ui.label(RichText::new("Ждём подключения устройства…").size(17.0).color(Color32::GRAY)); }
-                    });
-                });
-                hint(ui, "На устройстве: выключите True Tone, Night Shift и автояркость, яркость ≈ 70–80%. Положите Huey на центр экрана.");
-                if ui.add_enabled(online, egui::Button::new(RichText::new("Калибровать датчик по этому устройству").size(18.0)).fill(Color32::from_rgb(40, 110, 60))).clicked() {
-                    let dev = format!("web:{}", device_name(&agent));
-                    self.job(ctx, "Датчик откалиброван по экрану устройства", move |c, st| do_sensor_cal(c, st, WEB, &dev));
-                }
-                if let Some(sc) = &self.store.lock().unwrap().sensor { if sc.ref_id.starts_with("web:") {
-                    ui.label(format!("Текущая поправка датчика — по {}: ошибка {:.1} → {:.1}", &sc.ref_id[4..], sc.de_before, sc.de_after));
-                } }
-            }
+    fn no_reference_ui(&mut self, ui: &mut egui::Ui, _ctx: &egui::Context) {
+        ui.collapsing(RichText::new(tr("Нет откалиброванного монитора? Эталон — экран iPhone / iPad / Mac", "No calibrated monitor? Use an iPhone / iPad / Mac screen as reference")).size(18.0), |ui| {
+            hint(ui, tr("Шаг А. Откалибруйте датчик по экрану iPhone, iPad или Mac — они настроены на заводе.", "Step A. Calibrate the sensor against an iPhone, iPad or Mac screen — they are factory-calibrated."));
+            let online = self.web.as_ref().map(|w| w.state.lock().unwrap().online()).unwrap_or(false);
+            ui.horizontal(|ui| {
+                if ui.add(egui::Button::new(RichText::new(tr("📱 Открыть веб-эталон", "📱 Open web reference")).size(17.0)).fill(Color32::from_rgb(40, 110, 60))).clicked() { self.web_open = true }
+                if online { ui.label(RichText::new(tr("● устройство подключено", "● device connected")).color(Color32::LIGHT_GREEN)); }
+            });
             ui.add_space(10.0);
-            hint(ui, "Шаг Б. Эталоном для мониторов взять стандарт sRGB (D65, гамма 2.2) — тогда подгоняются все мониторы.");
+            hint(ui, hue::i18n::tr("Шаг Б. Эталоном для мониторов взять стандарт sRGB (D65, гамма 2.2) — тогда подгоняются все мониторы.", "Step B. Use the sRGB standard (D65, gamma 2.2) as the reference — then every monitor is matched."));
             let mut st = self.store.lock().unwrap();
-            ui.add(egui::Slider::new(&mut st.synth_nits, 60.0..=250.0).text("яркость белого, кд/м² (обычно 100–140)"));
-            if ui.button(RichText::new("Использовать стандарт sRGB как эталон").size(17.0)).clicked() {
+            ui.add(egui::Slider::new(&mut st.synth_nits, 60.0..=250.0).text(hue::i18n::tr("яркость белого, кд/м² (обычно 100–140)", "white luminance, cd/m² (usually 100–140)")));
+            if ui.button(RichText::new(hue::i18n::tr("Использовать стандарт sRGB как эталон", "Use the sRGB standard as reference")).size(17.0)).clicked() {
                 let mut set = patchset("standard");
                 for c in patchset("verify").into_iter().chain(patchset("quick")).chain(gray_ramp(11)).chain(patchset("asus36")) { if !set.contains(&c) { set.push(c) } }
                 let y = st.synth_nits;
                 st.reference = synth_reference(&set, y); st.ref_id = "sRGB".into(); st.ref_date = now(); st.synth_ref = true;
                 st.save();
                 drop(st);
-                self.sh.lock().unwrap().log(format!("✔ Эталон: стандарт sRGB, белый {y:.0} кд/м². Переходите к «Подгонке» — подгоняются все мониторы."));
+                self.sh.lock().unwrap().log((if hue::i18n::en() { format!("✔ Reference: sRGB standard, white {y:.0} cd/m². Go to “Match” — every monitor is matched.") } else { format!("✔ Эталон: стандарт sRGB, белый {y:.0} кд/м². Переходите к «Подгонке» — подгоняются все мониторы.") }));
             }
         });
+    }
+}
+
+impl App {
+    /// Окно «Веб-эталон»: включить страницу, показать адрес и QR, объяснить шаги, запустить калибровку.
+    fn web_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let mut on = self.web.as_ref().map(|w| w.state.lock().unwrap().enabled).unwrap_or(false);
+        if ui.checkbox(&mut on, RichText::new(tr("Веб-страница включена", "Web page is on")).size(18.0)).changed() {
+            if on && self.web.is_none() {
+                match hue::web::Web::start(8765).or_else(|_| hue::web::Web::start(0)) {
+                    Ok(w) => self.web = Some(w),
+                    Err(e) => self.sh.lock().unwrap().log(format!("{}: {e}", tr("Веб-страница не запустилась", "Web page did not start"))),
+                }
+            } else if let Some(w) = &self.web { w.state.lock().unwrap().enabled = on }
+        }
+        let Some(w) = &self.web else {
+            hint(ui, tr("Включите — и откройте показанный адрес на iPhone, iPad или Mac в той же Wi-Fi-сети. Экран устройства станет эталоном, по которому программа поправит ошибку датчика.",
+                "Turn it on and open the shown address on an iPhone, iPad or Mac on the same Wi-Fi. The device screen becomes the reference used to correct the sensor error."));
+            ui.label(RichText::new(tr("Windows может спросить разрешение для сети — разрешите для «Частных сетей».", "Windows may ask for network permission — allow it for “Private networks”.")).small());
+            return;
+        };
+        let (enabled, online, agent) = { let s = w.state.lock().unwrap(); (s.enabled, s.online(), s.agent.clone()) };
+        if !enabled { hint(ui, tr("Страница выключена — устройства её не откроют.", "The page is off — devices cannot open it.")); return }
+        let urls = w.urls();
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            if let Some(u) = urls.first() { qr(ui, u, 180.0); }
+            ui.add_space(10.0);
+            ui.vertical(|ui| {
+                ui.label(RichText::new(tr("Адрес страницы", "Page address")).color(Color32::GRAY));
+                for u in &urls {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(u).size(24.0).strong().color(Color32::LIGHT_BLUE));
+                        if ui.button(tr("Копировать", "Copy")).clicked() { ctx.copy_text(u.clone()) }
+                    });
+                }
+                ui.label(tr("Наведите камеру iPhone на QR-код или введите адрес в Safari.", "Point the iPhone camera at the QR code or type the address in Safari."));
+                ui.add_space(8.0);
+                if online { ui.label(RichText::new(format!("● {} {}", tr("Подключено:", "Connected:"), device_name(&agent))).size(18.0).color(Color32::LIGHT_GREEN)); }
+                else { ui.label(RichText::new(format!("○ {}", tr("Ждём подключения устройства…", "Waiting for a device…"))).size(17.0).color(Color32::GRAY)); }
+            });
+        });
+        ui.add_space(8.0);
+        ui.label(RichText::new(tr("Что сделать", "What to do")).size(17.0).strong());
+        for (i, (r, e)) in [
+            ("Откройте адрес на iPhone, iPad или Mac (одна Wi-Fi-сеть с ПК).", "Open the address on an iPhone, iPad or Mac (same Wi-Fi as the PC)."),
+            ("На устройстве выключите True Tone, Night Shift и автояркость, яркость — 70–80%.", "On the device, turn off True Tone, Night Shift and auto-brightness; set brightness to 70–80%."),
+            ("Нажмите кнопку ниже, положите Huey в круг на экране устройства и нажмите «Пуск».", "Press the button below, lay the Huey in the circle on the device screen and press “Start”."),
+            ("Дальше подгоняйте мониторы как обычно: эталоном — ASUS или стандарт sRGB.", "Then match monitors as usual — against the ASUS or the sRGB standard."),
+        ].iter().enumerate() { ui.label(RichText::new(format!("{}. {}", i + 1, tr(r, e))).size(16.0)); }
+        ui.add_space(10.0);
+        if ui.add_enabled(online, egui::Button::new(RichText::new(tr("Калибровать датчик по этому устройству", "Calibrate the sensor with this device")).size(18.0))
+            .fill(Color32::from_rgb(40, 110, 60)).min_size(egui::vec2(320.0, 44.0))).clicked() {
+            let dev = format!("web:{}", device_name(&agent));
+            self.job(ctx, tr("Датчик откалиброван по экрану устройства", "Sensor calibrated against the device screen"), move |c, st| do_sensor_cal(c, st, WEB, &dev));
+        }
+        if !online { ui.label(RichText::new(tr("Кнопка станет активной, когда устройство откроет страницу.", "The button becomes active once a device opens the page.")).small().color(Color32::GRAY)); }
+        if let Some(sc) = &self.store.lock().unwrap().sensor { if sc.ref_id.starts_with("web:") {
+            ui.label(format!("{} {}: {:.1} → {:.1}", tr("Поправка датчика по", "Sensor correction from"), &sc.ref_id[4..], sc.de_before, sc.de_after));
+        } }
     }
 }

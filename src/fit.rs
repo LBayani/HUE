@@ -157,7 +157,7 @@ pub fn compute_vcgt(reference: &[Meas], model: &Model, s: f64, shift: &M3) -> Vc
 pub struct Verdict { pub mean: f64, pub p95: f64, pub max: f64, pub gray_mean: f64, pub white_de: f64, pub lum_ratio: f64, pub rows: Vec<([u8; 3], V3, V3, f64)> }
 impl Verdict {
     pub fn grade(&self) -> &'static str {
-        if self.mean <= 1.0 && self.max <= 3.0 { "Отлично" } else if self.mean <= 2.0 && self.max <= 4.0 { "Хорошо" } else { "Требует внимания" }
+        if self.mean <= 1.0 && self.max <= 3.0 { crate::i18n::tr("Отлично", "Excellent") } else if self.mean <= 2.0 && self.max <= 4.0 { crate::i18n::tr("Хорошо", "Good") } else { crate::i18n::tr("Требует внимания", "Needs attention") }
     }
 }
 /// Сравнение цели с эталоном (эталон масштабируется на s).

@@ -70,18 +70,18 @@ pub fn monitors() -> Vec<Monitor> {
 fn with_dc<T>(dev: &str, f: impl FnOnce(HDC) -> Result<T>) -> Result<T> {
     let d = w(dev);
     let dc = unsafe { CreateDCW(w("DISPLAY").as_ptr(), d.as_ptr(), null(), null()) };
-    if dc.is_null() { bail!("CreateDC не удался для {dev}") }
+    if dc.is_null() { (if crate::i18n::en() { bail!("CreateDC failed for {dev}") } else { bail!("CreateDC не удался для {dev}") }) }
     let r = f(dc);
     unsafe { DeleteDC(dc) };
     r
 }
 pub fn get_ramp(dev: &str) -> Result<Vcgt> {
     with_dc(dev, |dc| { let mut r = [[0u16; 256]; 3];
-        if unsafe { GetDeviceGammaRamp(dc, r.as_mut_ptr() as *mut _) } == 0 { bail!("GetDeviceGammaRamp не удался") } Ok(r) })
+        if unsafe { GetDeviceGammaRamp(dc, r.as_mut_ptr() as *mut _) } == 0 { (if crate::i18n::en() { bail!("GetDeviceGammaRamp failed") } else { bail!("GetDeviceGammaRamp не удался") }) } Ok(r) })
 }
 pub fn set_ramp(dev: &str, r: &Vcgt) -> Result<()> {
     with_dc(dev, |dc| { if unsafe { SetDeviceGammaRamp(dc, r.as_ptr() as *const _) } == 0 {
-        bail!("SetDeviceGammaRamp отклонён Windows (слишком сильная коррекция или HDR/ACM включены)") } Ok(()) })
+        (if crate::i18n::en() { bail!("SetDeviceGammaRamp rejected by Windows (correction too strong, or HDR/ACM is on)") } else { bail!("SetDeviceGammaRamp отклонён Windows (слишком сильная коррекция или HDR/ACM включены)") }) } Ok(()) })
 }
 /// Устанавливает ICC в систему и назначает его монитору профилем по умолчанию (текущий пользователь).
 pub fn install_icc(path: &std::path::Path, device_id: &str) -> Result<()> {
@@ -89,9 +89,9 @@ pub fn install_icc(path: &std::path::Path, device_id: &str) -> Result<()> {
     let name = w(&path.file_name().unwrap().to_string_lossy());
     let dev = w(device_id);
     unsafe {
-        if InstallColorProfileW(null(), p.as_ptr()) == 0 { bail!("InstallColorProfile не удался") }
+        if InstallColorProfileW(null(), p.as_ptr()) == 0 { (if crate::i18n::en() { bail!("InstallColorProfile failed") } else { bail!("InstallColorProfile не удался") }) }
         WcsSetUsePerUserProfiles(dev.as_ptr(), CLASS_MONITOR, 1);
-        if WcsAssociateColorProfileWithDevice(WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER, name.as_ptr(), dev.as_ptr()) == 0 { bail!("Не удалось назначить профиль монитору") }
+        if WcsAssociateColorProfileWithDevice(WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER, name.as_ptr(), dev.as_ptr()) == 0 { (if crate::i18n::en() { bail!("Could not assign the profile to the monitor") } else { bail!("Не удалось назначить профиль монитору") }) }
         WcsSetDefaultColorProfile(WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER, dev.as_ptr(), CPT_ICC, CPST_NONE, 0, name.as_ptr());
     }
     Ok(())
