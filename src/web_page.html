@@ -4,73 +4,79 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="theme-color" content="#2E3033">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="theme-color" content="#FFFFFF">
 <title>HUE</title>
 <style>
+@font-face{font-family:Plex;src:url(/f/sans.woff2) format("woff2");font-weight:400;font-display:swap}
+@font-face{font-family:Plex;src:url(/f/sans-sb.woff2) format("woff2");font-weight:600;font-display:swap}
+@font-face{font-family:PlexMono;src:url(/f/mono.woff2) format("woff2");font-display:swap}
 :root{
-  --graphite:#2E3033; --paper:#ECEBE7; --mist:#A9ABA8; --line:rgba(236,235,231,.18);
-  --r:#E0453A; --g:#3FB37F; --b:#3D7BE0;
-  --display: ui-rounded, "SF Pro Rounded", system-ui, -apple-system, "Segoe UI", sans-serif;
-  --text: -apple-system, system-ui, "Segoe UI", Roboto, sans-serif;
+  --page:#FFFFFF; --card:#F5F5F3; --ink:#111111; --muted:#7A7A78; --line:#D9D9D6; --acc:#FF5A1F; --ok:#1E8E4E;
+  --sans: Plex, -apple-system, system-ui, sans-serif; --mono: PlexMono, ui-monospace, Menlo, monospace;
 }
 *{box-sizing:border-box}
-html,body{margin:0;height:100%;background:var(--graphite);color:var(--paper);font:17px/1.45 var(--text);
+html,body{margin:0;height:100%;background:var(--page);color:var(--ink);font:16px/1.5 var(--sans);
   -webkit-font-smoothing:antialiased;overflow:hidden;touch-action:none;-webkit-user-select:none;user-select:none}
-/* Поле цвета — весь экран. Пока идёт замер, на нём нет ничего, кроме тонкой полоски прогресса. */
-#field{position:fixed;inset:0;background:var(--graphite);transition:none}
-#bar{position:fixed;left:0;top:0;height:3px;width:0;background:#fff;mix-blend-mode:difference;display:none}
-/* Мишень: куда класть датчик. Единственный «громкий» элемент страницы. */
-#target{position:fixed;left:50%;top:38%;width:min(52vmin,240px);aspect-ratio:1;transform:translate(-50%,-50%);pointer-events:none}
-#target circle,#target line{fill:none;stroke:var(--paper);stroke-width:1.2;vector-effect:non-scaling-stroke}
-#target .outer{stroke-dasharray:3 5;opacity:.55}
-#target .pulse{transform-origin:50% 50%;animation:pulse 2.4s ease-in-out infinite}
-@keyframes pulse{0%,100%{opacity:.25;transform:scale(.92)}50%{opacity:.9;transform:scale(1)}}
-#target .check{stroke-width:2.2;display:none}
-#sheet{position:fixed;left:0;right:0;bottom:0;padding:24px max(24px,env(safe-area-inset-left)) calc(28px + env(safe-area-inset-bottom));
-  max-width:36rem;margin:0 auto}
+/* Поле цвета — весь экран. Во время замера на нём нет ничего, кроме оранжевой линии прогресса. */
+#field{position:fixed;inset:0;background:var(--page)}
+#bar{position:fixed;left:0;top:0;height:3px;width:0;background:var(--acc);display:none}
 header{position:fixed;top:0;left:0;right:0;display:flex;align-items:center;justify-content:space-between;
-  padding:calc(14px + env(safe-area-inset-top)) 22px 0}
-.brand{display:flex;align-items:center;gap:10px;font:600 18px var(--display);letter-spacing:.02em}
-.rgb{display:flex;height:4px;width:36px;border-radius:2px;overflow:hidden}
-.rgb i{flex:1}.rgb i:nth-child(1){background:var(--r)}.rgb i:nth-child(2){background:var(--g)}.rgb i:nth-child(3){background:var(--b)}
-.lang{display:flex;border:1px solid var(--line);border-radius:999px;overflow:hidden}
-.lang button{all:unset;cursor:pointer;padding:5px 12px;font:500 14px var(--text);color:var(--mist)}
-.lang button[aria-pressed=true]{background:var(--paper);color:var(--graphite)}
-.lang button:focus-visible{outline:2px solid var(--b);outline-offset:-2px}
-h1{font:600 28px/1.15 var(--display);margin:0 0 14px;letter-spacing:-.01em}
-ol{margin:0;padding:0;list-style:none;counter-reset:s;display:grid;gap:10px}
-ol li{counter-increment:s;display:grid;grid-template-columns:28px 1fr;gap:10px;color:var(--paper)}
-ol li::before{content:counter(s);font:600 15px/26px var(--display);text-align:center;width:26px;height:26px;border-radius:50%;
-  border:1px solid var(--line);color:var(--mist)}
-ol li span{color:var(--mist)}
-.status{margin-top:18px;display:flex;align-items:center;gap:9px;font-size:15px;color:var(--mist)}
-.dot{width:9px;height:9px;border-radius:50%;background:#777}
-.on .dot{background:var(--g)}
-.hint{font:500 19px/1.35 var(--display);text-align:center;max-width:22rem;margin:0 auto;text-shadow:0 1px 2px rgba(0,0,0,.35)}
+  padding:calc(16px + env(safe-area-inset-top)) 20px 0}
+.brand{display:flex;align-items:center;gap:8px;font:600 19px var(--sans)}
+.brand i{width:8px;height:8px;border-radius:50%;background:var(--acc)}
+.lang{display:flex;gap:6px}
+.lang button{all:unset;cursor:pointer;padding:5px 11px;border-radius:999px;font:13px var(--mono);background:#ECECE9;color:var(--ink)}
+.lang button[aria-pressed=true]{background:var(--ink);color:#fff}
+.lang button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+/* Мишень — куда класть датчик: тонкие чёрные линии и одна оранжевая точка, как на референсе. */
+#target{position:fixed;left:50%;top:33%;width:min(56vmin,250px);aspect-ratio:1;transform:translate(-50%,-50%);pointer-events:none}
+#target circle,#target line,#target path{fill:none;stroke:var(--ink);stroke-width:1.3;vector-effect:non-scaling-stroke}
+#target .outer{stroke:var(--line);stroke-dasharray:2 4}
+#target .dot{fill:var(--acc);stroke:none}
+#target .ticks line{stroke:var(--acc);stroke-width:1}
+#target .pulse{transform-origin:50% 50%;animation:pulse 2.6s ease-in-out infinite}
+@keyframes pulse{0%,100%{opacity:.35}50%{opacity:1}}
+#target .check{stroke:var(--acc);stroke-width:2.6;display:none}
+body.wait #target circle,body.wait #target line{stroke:#F4F4F2}
+#sheet{position:fixed;left:0;right:0;bottom:0;padding:0 16px calc(18px + env(safe-area-inset-bottom));max-width:34rem;margin:0 auto}
+.card{background:var(--card);border-radius:22px;padding:20px 20px 18px}
+.label{font:12px/1.2 var(--mono);text-transform:uppercase;letter-spacing:.04em;color:var(--muted);margin:0 0 10px}
+h1{font:600 26px/1.15 var(--sans);margin:0 0 14px;letter-spacing:-.01em}
+ol{margin:0;padding:0;list-style:none;counter-reset:s;display:grid;gap:12px}
+ol li{counter-increment:s;display:grid;grid-template-columns:30px 1fr;gap:10px;align-items:start}
+ol li::before{content:counter(s);font:13px/26px var(--mono);text-align:center;width:26px;height:26px;border-radius:50%;border:1.2px solid var(--ink)}
+ol li span{color:var(--muted)}
+.status{margin-top:16px;display:flex;align-items:center;gap:8px;font:12px var(--mono);text-transform:uppercase;letter-spacing:.04em;color:var(--muted)}
+.status .dot{width:8px;height:8px;border-radius:50%;background:var(--line)}
+.status.on .dot{background:var(--ok)}
+.hint{font:600 19px/1.35 var(--sans);text-align:center;max-width:21rem;margin:0 auto;color:#F4F4F2}
 .hidden{display:none!important}
-body.measure #target, body.measure #sheet, body.measure header{display:none}
+body.measure #target,body.measure #sheet,body.measure header{display:none}
 body.measure #bar{display:block}
-@media (prefers-reduced-motion:reduce){#target .pulse{animation:none;opacity:.7}}
+@media (prefers-reduced-motion:reduce){#target .pulse{animation:none}}
 </style>
 </head>
 <body class="idle">
 <div id="field"></div>
 <div id="bar"></div>
 <header>
-  <div class="brand"><span>HUE</span><span class="rgb" aria-hidden="true"><i></i><i></i><i></i></span></div>
+  <div class="brand"><span>HUE</span><i aria-hidden="true"></i></div>
   <div class="lang" role="group" aria-label="Language">
     <button type="button" data-l="ru">RU</button><button type="button" data-l="en">EN</button>
   </div>
 </header>
 <svg id="target" viewBox="0 0 100 100" aria-hidden="true">
   <circle class="outer" cx="50" cy="50" r="48"/>
+  <g class="ticks"><line x1="73" y1="16" x2="73" y2="22"/><line x1="76" y1="17" x2="76" y2="23"/><line x1="79" y1="18.5" x2="79" y2="24.5"/><line x1="82" y1="20.5" x2="82" y2="26.5"/><line x1="85" y1="23" x2="85" y2="29"/></g>
   <circle class="pulse" cx="50" cy="50" r="34"/>
+  <circle class="dot" cx="74" cy="26" r="3.4"/>
   <g class="cross"><line x1="50" y1="40" x2="50" y2="60"/><line x1="40" y1="50" x2="60" y2="50"/></g>
-  <path class="check" d="M36 51 L46 61 L65 40" fill="none" stroke="#ECEBE7"/>
+  <path class="check" d="M36 51 L46 61 L65 40" fill="none" />
 </svg>
 <main id="sheet">
-  <section id="s-idle">
+  <section id="s-idle" class="card">
+    <p class="label" data-t="lab"></p>
     <h1 data-t="title"></h1>
     <ol>
       <li><div data-t="s1"></div></li>
@@ -80,26 +86,26 @@ body.measure #bar{display:block}
     <div class="status" id="st"><span class="dot"></span><span id="st-t"></span></div>
   </section>
   <p id="s-wait" class="hint hidden" data-t="wait"></p>
-  <section id="s-done" class="hidden"><h1 data-t="done"></h1><p style="color:var(--mist);margin:0" data-t="done2"></p></section>
-  <section id="s-stop" class="hidden"><h1 data-t="stop"></h1><p style="color:var(--mist);margin:0" data-t="stop2"></p></section>
-  <section id="s-off" class="hidden"><h1 data-t="off"></h1><p style="color:var(--mist);margin:0" data-t="off2"></p></section>
+  <section id="s-done" class="card hidden"><p class="label" data-t="lab"></p><h1 data-t="done"></h1><p style="color:var(--muted);margin:0" data-t="done2"></p></section>
+  <section id="s-stop" class="card hidden"><p class="label" data-t="lab"></p><h1 data-t="stop"></h1><p style="color:var(--muted);margin:0" data-t="stop2"></p></section>
+  <section id="s-off" class="card hidden"><p class="label" data-t="lab"></p><h1 data-t="off"></h1><p style="color:var(--muted);margin:0" data-t="off2"></p></section>
 </main>
 <script>
 const T={
- ru:{title:"Экран-эталон для датчика",
+ ru:{lab:"Веб-эталон · HUE",title:"Экран-эталон для датчика",
   s1:"Выключите True Tone, Night Shift и автояркость. <span>На Mac — ещё «Автоматически настраивать яркость».</span>",
   s2:"Поставьте яркость на 70–80% и не меняйте её до конца.",
   s3:"На компьютере нажмите «Калибровать датчик по этому устройству», затем положите датчик в круг.",
-  ok:"Связь с программой есть",lost:"Нет связи с программой — проверьте, что ПК и это устройство в одной Wi-Fi-сети",
+  ok:"Связь с программой есть",lost:"Нет связи — ПК и устройство должны быть в одной Wi-Fi-сети",
   wait:"Положите датчик в круг и нажмите «Пуск» на компьютере",
   done:"Готово",done2:"Датчик откалиброван по этому экрану. Можно снять его и закрыть страницу.",
   stop:"Измерение остановлено",stop2:"Запустите калибровку на компьютере ещё раз, когда будете готовы.",
   off:"Страница выключена",off2:"Включите веб-эталон в программе HUE на компьютере."},
- en:{title:"Reference screen for the sensor",
+ en:{lab:"Web reference · HUE",title:"Reference screen for the sensor",
   s1:"Turn off True Tone, Night Shift and auto-brightness. <span>On a Mac, also “Automatically adjust brightness”.</span>",
   s2:"Set brightness to 70–80% and leave it until the end.",
   s3:"On the PC, press “Calibrate the sensor with this device”, then lay the sensor in the circle.",
-  ok:"Connected to the app",lost:"No connection — make sure the PC and this device are on the same Wi-Fi",
+  ok:"Connected to the app",lost:"No connection — PC and device must share the Wi-Fi",
   wait:"Lay the sensor in the circle and press “Start” on the PC",
   done:"Done",done2:"The sensor is calibrated against this screen. You can lift it off and close the page.",
   stop:"Measurement stopped",stop2:"Start the calibration on the PC again when you are ready.",
@@ -116,7 +122,7 @@ function show(p,rgb){
   document.body.className=p;
   for(const id of ['idle','wait','done','stop','off'])$('#s-'+id).classList.add('hidden');
   const map={idle:'idle',wait:'wait',done:'done',stopped:'stop',off:'off'};if(map[p])$('#s-'+map[p]).classList.remove('hidden');
-  $('#field').style.background=rgb?'rgb('+rgb.join(',')+')':'var(--graphite)';
+  $('#field').style.background=rgb?'rgb('+rgb.join(',')+')':'var(--page)';
   const pulse=document.querySelector('#target .pulse'),check=document.querySelector('#target .check');
   pulse.style.display=(p==='done')?'none':'';document.querySelector('#target .cross').style.display=(p==='done')?'none':'';check.style.display=(p==='done')?'block':'none';
   $('#target').classList.toggle('hidden',p==='stopped'||p==='off');

@@ -54,6 +54,13 @@ fn handle(mut s: TcpStream, st: &Mutex<WebState>) -> std::io::Result<()> {
     } else if let Some(q) = path.strip_prefix("/ack?s=") {
         if let Ok(n) = q.parse::<u64>() { let mut w = st.lock().unwrap(); if n > w.acked { w.acked = n } }
         ("text/plain", "ok".into())
+    } else if let Some(f) = path.strip_prefix("/f/") {
+        // шрифты IBM Plex (OFL) — раздаём сами: у телефона в локальной сети может не быть интернета
+        let data: &[u8] = match f { "sans.woff2" => include_bytes!("../assets/fonts/PlexSans-Regular.woff2"), "sans-sb.woff2" => include_bytes!("../assets/fonts/PlexSans-SemiBold.woff2"),
+            "mono.woff2" => include_bytes!("../assets/fonts/PlexMono-Regular.woff2"), _ => b"" };
+        write!(s, "HTTP/1.1 200 OK\r\nContent-Type: font/woff2\r\nCache-Control: max-age=86400\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", data.len())?;
+        s.write_all(data)?;
+        return s.flush();
     } else { ("text/html; charset=utf-8", PAGE.to_string()) };
     write!(s, "HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())?;
     s.flush()

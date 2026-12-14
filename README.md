@@ -70,3 +70,5 @@ Windows 10/11 + Rust (`rustup`, MSVC). `build.bat` — тесты и сборк�
 - Цвета вне охвата целевого монитора кривыми не исправить — для Nuke / Resolve используйте 3D LUT.
 - Тёмные патчи Huey измеряет медленно и шумно.
 - Позиция окна патча на мониторах с разным масштабом Windows может смещаться — окно можно перетащить и растянуть.
+
+Fonts: IBM Plex Sans / IBM Plex Mono — SIL Open Font License (`assets/fonts/OFL-IBM-Plex.txt`).
