@@ -2,12 +2,16 @@
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
-pub struct MonBright { pub managed: bool, /// (значение DDC 0..100, кд/м²)
+pub struct MonBright { /// поправка подсветки, % яркости (−50…+100)
+    #[serde(default)] pub trim: f64, pub managed: bool, /// (значение DDC 0..100, кд/м²)
     pub table: Vec<(u32, f64)>, pub last: Option<u32> }
-impl Default for MonBright { fn default() -> Self { MonBright { managed: true, table: vec![], last: None } } }
+impl Default for MonBright { fn default() -> Self { MonBright { trim: 0.0, managed: true, table: vec![], last: None } } }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
 pub struct Bright {
+    /// не требовать от мониторов больше, чем может самый тусклый — все светят одинаково
+    pub match_dimmest: bool,
     pub enabled: bool, pub autostart: bool, pub auto: bool, pub interval_s: u64,
     pub lux_lo: f64, pub lux_hi: f64, pub nits_lo: f64, pub nits_hi: f64,
     pub smooth: f64, pub offset: f64, pub step_pct: f64,
@@ -15,7 +19,7 @@ pub struct Bright {
     pub mons: std::collections::HashMap<String, MonBright>,
 }
 impl Default for Bright {
-    fn default() -> Self { Bright { enabled: false, autostart: false, auto: true, interval_s: 5, lux_lo: 5.0, lux_hi: 400.0, nits_lo: 60.0, nits_hi: 160.0,
+    fn default() -> Self { Bright { match_dimmest: true, enabled: false, autostart: false, auto: true, interval_s: 5, lux_lo: 5.0, lux_hi: 400.0, nits_lo: 60.0, nits_hi: 160.0,
         smooth: 0.3, offset: 1.0, step_pct: 10.0, key_up: "F14".into(), key_down: "F13".into(), key_auto: "Ctrl+Shift+F3".into(), mons: Default::default() } }
 }
 impl Bright {
@@ -88,5 +92,48 @@ mod t {
         assert_eq!(parse_hotkey("Alt+Up"), Some((1, 0x26)));
         assert_eq!(parse_hotkey("Ctrl+B"), Some((2, b'B' as u32)));
         assert_eq!(parse_hotkey("Ctrl+Foo"), None);
+    }
+}
+
+/// Максимальная яркость монитора по таблице калибровки.
+pub fn max_nits(table: &[(u32, f64)]) -> Option<f64> { if table.len() < 2 { None } else { table.iter().map(|p| p.1).reduce(f64::max) } }
+/// Цель для конкретного монитора: общая цель, ограниченная самым тусклым (если включено), × поправка монитора.
+pub fn mon_target(b: &Bright, target: f64, mb: &MonBright) -> f64 {
+    let cap = if b.match_dimmest { b.mons.values().filter(|m| m.managed).filter_map(|m| max_nits(&m.table).map(|x| x * (1.0 + m.trim / 100.0).max(0.1))).reduce(f64::min) } else { None };
+    let t = cap.map(|c| target.min(c)).unwrap_or(target);
+    t * (1.0 + mb.trim / 100.0)
+}
+/// Подбор значения подсветки двоичным поиском: measure(ddc) → кд/м². Возвращает (ddc, кд/м²).
+pub fn search_backlight(target: f64, mut measure: impl FnMut(u32) -> anyhow::Result<f64>) -> anyhow::Result<(u32, f64)> {
+    let y100 = measure(100)?;
+    if y100 <= target { return Ok((100, y100)) }
+    let y0 = measure(0)?;
+    if y0 >= target { return Ok((0, y0)) }
+    let (mut lo, mut hi, mut best) = (0u32, 100u32, (100u32, y100));
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2;
+        let y = measure(mid)?;
+        if (y - target).abs() < (best.1 - target).abs() { best = (mid, y) }
+        if y < target { lo = mid } else { hi = mid }
+    }
+    Ok(best)
+}
+
+#[cfg(test)]
+mod trim_t {
+    use super::*;
+    #[test]
+    fn search_and_cap() {
+        let f = |v: u32| 40.0 + 2.0 * v as f64; // 40…240 кд/м²
+        let (v, y) = search_backlight(121.0, |v| Ok(f(v))).unwrap();
+        assert!((y - 121.0).abs() <= 2.0 && (40..=41).contains(&v), "{v} {y}");
+        assert_eq!(search_backlight(500.0, |v| Ok(f(v))).unwrap().0, 100);
+        let mut b = Bright::default();
+        b.mons.insert("a".into(), MonBright { table: vec![(0, 50.0), (100, 300.0)], ..Default::default() });
+        b.mons.insert("q".into(), MonBright { table: vec![(0, 30.0), (100, 140.0)], ..Default::default() });
+        assert_eq!(mon_target(&b, 160.0, &b.mons["a"].clone()), 140.0);
+        b.match_dimmest = false;
+        let mut m = b.mons["q"].clone(); m.trim = 10.0;
+        assert!((mon_target(&b, 100.0, &m) - 110.0).abs() < 1e-9);
     }
 }

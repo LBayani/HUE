@@ -33,7 +33,7 @@ ICC profile, VCGT, 3D LUT .cube for Nuke / DaVinci Resolve, DDC/CI brightness, a
 - **Matching**: iterative VCGT curves, ICC v2 profile installed and assigned to the monitor, `.cal` for ArgyllCMS, 3D LUT `.cube` (33³) for Nuke / Resolve, HTML report.
 - **Wide-gamut monitors**: when a monitor's gamut is wider than the reference, HUE computes a gamut matrix and writes it into the ICC profile as the Windows 11 **MHC2** tag — Windows then remaps every colour on that screen to the reference (Windows 11, NVIDIA GTX 10xx / AMD RX 400 / Intel 10th gen or newer). Manual curves and hue/saturation tweaks on the “Fine-tune” screen.
 - **MCP server for AI agents**: Claude, Cursor and other agents can read the monitors and results, run reference / match / verify jobs, measure single colours and tune corrections. Localhost only (`http://127.0.0.1:8766/mcp`); stdio clients use `hue.exe --mcp`.
-- **Auto-brightness daemon**: Huey facing the room → backlight of every monitor via DDC/CI; per-monitor brightness calibration so all monitors glow the same in cd/m²; global keys (F13 / F14); start with Windows straight to the tray.
+- **Auto-brightness daemon**: Huey facing the room → backlight of every monitor via DDC/CI; per-monitor brightness calibration so all monitors glow the same in cd/m²; per-monitor backlight trim, one-click “backlight to reference” (white measured by the sensor), levelling to the dimmest monitor; global keys (F13 / F14); start with Windows straight to the tray.
 - **Demo mode** with a virtual sensor and monitors — try everything without hardware.
 
 ### Build
@@ -63,7 +63,7 @@ HUE — бесплатная программа для Windows 11, котора�
 - **Подгонка**: кривые VCGT итерациями, ICC v2 с установкой и назначением монитору, `.cal` для ArgyllCMS, 3D LUT `.cube` 33³ для Nuke / Resolve, HTML-отчёт.
 - **Мониторы с широким охватом**: если охват шире эталона, HUE рассчитывает матрицу охвата и записывает её в ICC-профиль тегом Windows 11 **MHC2** — Windows сама пересчитывает все цвета этого экрана под эталон (Windows 11, NVIDIA GTX 10xx / AMD RX 400 / Intel 10-го поколения и новее). Ручные кривые и поправки оттенков на экране «Доводка».
 - **MCP-сервер для ИИ-агентов**: Claude, Cursor и другие агенты видят мониторы и результаты, запускают эталон / подгонку / проверку, замеряют отдельные цвета и подкручивают поправки. Только локально (`http://127.0.0.1:8766/mcp`); для stdio-клиентов — `hue.exe --mcp`.
-- **Авто-яркость**: Huey лицом в комнату → яркость подсветки всех мониторов по DDC/CI; калибровка яркости каждого монитора, чтобы все светили одинаково в кд/м²; глобальные клавиши (F13 / F14); автозапуск сразу в трей.
+- **Авто-яркость**: Huey лицом в комнату → яркость подсветки всех мониторов по DDC/CI; калибровка яркости каждого монитора, чтобы все светили одинаково в кд/м²; поправка подсветки каждого монитора, «подсветка под эталон» в один клик (белый меряется датчиком), выравнивание по самому тусклому монитору; глобальные клавиши (F13 / F14); автозапуск сразу в трей.
 - **Демо-режим** с виртуальным датчиком и мониторами — всё можно попробовать без железа.
 
 ### Сборка

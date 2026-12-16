@@ -1003,7 +1003,8 @@ fn bright_tick(store: &Arc<Mutex<Store>>, bs: &Arc<Mutex<BState>>, slot: &Arc<Mu
     for (i, m) in mons.iter().enumerate() {
         let Some(mb) = b.mons.get(&m.id) else { continue };
         if !mb.managed { continue }
-        let want = ddc_for(&mb.table, target).unwrap_or_else(|| (10.0 + 90.0 * ((target - b.nits_lo) / (b.nits_hi - b.nits_lo).max(1.0)).clamp(0.0, 1.0)).round() as u32).min(100);
+        let tg = hue::bright::mon_target(&b, target, mb);
+        let want = ddc_for(&mb.table, tg).unwrap_or_else(|| (10.0 + 90.0 * ((tg - b.nits_lo) / (b.nits_hi - b.nits_lo).max(1.0)).clamp(0.0, 1.0)).round() as u32).min(100);
         let last = bs.lock().unwrap().vals.get(&m.id).copied().or(mb.last);
         let v = match last { Some(l) if (want as i32 - l as i32).abs() > 8 => if want > l { l + 8 } else { l - 8 }, _ => want }; // плавно, не больше 8 за шаг
         if last != Some(v) { if let Err(e) = set_backlight(rig, i, &m.dev, v) { msg.push(format!("{}: {e}", m.title)); continue } }
@@ -1075,6 +1076,42 @@ impl App {
             Ok(String::new())
         });
     }
+    /// Подсветка монитора под яркость белого эталона (двоичный поиск по DDC с замерами датчиком).
+    fn start_backlight_match(&self, ui: &egui::Context, i: usize) {
+        let (mons, rig) = (self.mons.clone(), self.rig.clone());
+        self.job(ui, tr("Подсветка под эталон", "Backlight to reference"), move |c, st| {
+            let m = &mons[i];
+            let (corr, want) = { let s = st.lock().unwrap(); (s.corr(), s.reference.iter().find(|x| x.rgb == [255; 3]).map(|x| x.xyz[1])) };
+            let want = want.ok_or_else(|| anyhow::anyhow!(tr("Сначала измерьте эталон (шаг «Эталон»).", "Measure the reference first (“Reference” step).")))?;
+            c.total = 9; c.armed = false; c.gate(i)?;
+            c.show(vec![(i, [255; 3])]);
+            let mut pts = vec![];
+            let (v, y) = hue::bright::search_backlight(want, |v| {
+                c.gate(i)?;
+                set_backlight(&rig, i, &m.dev, v)?;
+                std::thread::sleep(Duration::from_millis(1300)); // подсветка устанавливается
+                let y = mul(&corr, c.read(1)?)[1];
+                pts.push((v, y));
+                let mut s = c.sh.lock().unwrap(); c.done += 1; s.progress = (c.done as f32 / c.total as f32).min(0.95);
+                s.status = if hue::i18n::en() { format!("“{}”: backlight {v} → {y:.0} cd/m² (reference {want:.0})", m.title) } else { format!("«{}»: подсветка {v} → {y:.0} кд/м² (эталон {want:.0})", m.title) };
+                Ok(y)
+            })?;
+            set_backlight(&rig, i, &m.dev, v)?;
+            {
+                let mut s = st.lock().unwrap();
+                let mb = s.bright.mons.entry(m.id.clone()).or_default();
+                mb.last = Some(v);
+                if mb.table.len() < 2 { pts.sort_by_key(|p| p.0); pts.dedup_by_key(|p| p.0); if pts.len() >= 2 { mb.table = pts } }
+                s.save();
+            }
+            let d = (y / want - 1.0) * 100.0;
+            Ok(if d < -3.0 {
+                if hue::i18n::en() { format!("“{}” is at maximum backlight ({y:.0} cd/m²) and still {:.0}% dimmer than the reference ({want:.0}). Lower the reference brightness or let auto-brightness level all monitors to the dimmest one.", m.title, -d) }
+                else { format!("«{}» на максимуме подсветки ({y:.0} кд/м²) и всё ещё на {:.0}% темнее эталона ({want:.0}). Убавьте яркость эталона или включите в авто-яркости «равнять по самому тусклому».", m.title, -d) }
+            } else if hue::i18n::en() { format!("✔ “{}”: backlight {v} → {y:.0} cd/m², reference {want:.0} ({d:+.0}%).", m.title) }
+              else { format!("✔ «{}»: подсветка {v} → {y:.0} кд/м², эталон {want:.0} ({d:+.0}%).", m.title) })
+        });
+    }
     fn bright_screen(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         head(ui, hue::i18n::tr("Авто-яркость", "Auto brightness"), self.step);
         hint(ui, hue::i18n::tr("Программа меряет свет в комнате датчиком Huey и сама меняет яркость подсветки всех мониторов (через DDC/CI), чтобы они светили одинаково.", "The app measures room light with the Huey sensor and adjusts the backlight of every monitor (via DDC/CI) so they all glow the same."));
@@ -1105,11 +1142,11 @@ impl App {
           if !st.msg.is_empty() { ui.colored_label(WARN, &st.msg); } }
         });
         ui.add_space(12.0);
-        let mut cal = None;
+        let mut cal = None; let mut bl = None; let mut trim_changed = false;
         card(ui, |ui| {
         ui.label(mono(tr("Мониторы", "Monitors")));
         egui::Grid::new("bm").striped(true).show(ui, |ui| {
-            ui.label(hue::i18n::tr("Управлять", "Control")); ui.label(hue::i18n::tr("Монитор", "Monitor")); ui.label(hue::i18n::tr("Яркость (DDC)", "Brightness (DDC)")); ui.label(hue::i18n::tr("Калибровка", "Calibration")); ui.label(""); ui.end_row();
+            ui.label(hue::i18n::tr("Управлять", "Control")); ui.label(hue::i18n::tr("Монитор", "Monitor")); ui.label(hue::i18n::tr("Яркость (DDC)", "Brightness (DDC)")); ui.label(hue::i18n::tr("Калибровка", "Calibration")); ui.label(""); ui.label(tr("Поправка", "Trim")); ui.label(""); ui.end_row();
             for (i, m) in self.mons.iter().enumerate() {
                 let mut s = self.store.lock().unwrap();
                 let mb = s.bright.mons.entry(m.id.clone()).or_default();
@@ -1118,6 +1155,8 @@ impl App {
                 ui.label(self.bs.lock().unwrap().vals.get(&m.id).or(mb.last.as_ref()).map(|v| v.to_string()).unwrap_or("—".into()));
                 ui.label(if mb.table.len() >= 2 { (if hue::i18n::en() { format!("✔ {:.0}–{:.0} cd/m²", mb.table.first().unwrap().1, mb.table.last().unwrap().1) } else { format!("✔ {:.0}–{:.0} кд/м²", mb.table.first().unwrap().1, mb.table.last().unwrap().1) }) } else { hue::i18n::tr("нет — яркость будет примерной", "no — brightness will be approximate").into() });
                 if ui.button(hue::i18n::tr("Калибровать", "Calibrate")).clicked() { cal = Some(vec![i]) }
+                if ui.add(egui::DragValue::new(&mut mb.trim).range(-50.0..=100.0).speed(0.5).suffix(" %")).on_hover_text(tr("Поправка подсветки этого монитора: + ярче, − темнее", "Backlight trim for this monitor: + brighter, − dimmer")).changed() { trim_changed = true }
+                if ui.button(tr("Под эталон", "To reference")).on_hover_text(tr("Повесьте датчик на монитор: программа подберёт подсветку так, чтобы белый был как на эталоне", "Place the sensor on the monitor: the app finds the backlight that makes white as bright as on the reference")).clicked() { bl = Some(i) }
                 ui.end_row();
             }
         });
@@ -1129,7 +1168,13 @@ impl App {
         if ui.button(RichText::new(hue::i18n::tr("Калибровать яркость всех мониторов", "Calibrate brightness of all monitors")).size(17.0)).clicked() { cal = Some((0..self.mons.len()).filter(|&i| self.store.lock().unwrap().bright.mons.get(&self.mons[i].id).map(|m| m.managed).unwrap_or(false)).collect()) }
         ui.label(RichText::new(hue::i18n::tr("Калибровка: повесьте датчик на белый квадрат, нажмите «Пуск» — программа проверит 6 уровней яркости (≈10 с на монитор). Затем верните датчик лицом в комнату.", "Calibration: place the sensor on the white square and press “Start” — the app checks 6 brightness levels (≈10 s per monitor). Then turn the sensor back to face the room.")).small());
         });
+        {
+            let mut s = self.store.lock().unwrap();
+            if ui.checkbox(&mut s.bright.match_dimmest, tr("Равнять по самому тусклому монитору (не требовать больше, чем он может)", "Level to the dimmest monitor (never ask for more than it can do)")).changed() { trim_changed = true }
+        }
+        if trim_changed { self.store.lock().unwrap().save(); if self.store.lock().unwrap().bright.enabled { bright_tick(&self.store, &self.bs, &self.sensor, &self.mons, &self.rig) } }
         if let Some(w) = cal { self.start_bright_cal(ctx, w) }
+        if let Some(i) = bl { self.start_backlight_match(ctx, i) }
         ui.add_space(8.0);
         let mut kick = false; let mut keys = false;
         ui.add_space(12.0);
@@ -1449,6 +1494,8 @@ fn mcp_tools() -> serde_json::Value {
         t("set_manual", "Change manual corrections of a matched monitor and apply them at once (whole screen). Only given fields change. gain[3] 0.8–1 highlights balance R,G,B; lift[3] 0–0.05 shadows; gamma 0.7–1.4 midtones (>1 darker); black 0–0.1; white 0.5–1; warm/tint −1…1 white point; hue[6] degrees −30…30 and sat[6] 0.5–1.5 for red, yellow, green, cyan, blue, magenta (used in the 3D LUT).", serde_json::json!({"monitor": mon, "gain": {"type": "array", "items": {"type": "number"}}, "lift": {"type": "array", "items": {"type": "number"}}, "gamma": {"type": "number"}, "black": {"type": "number"}, "white": {"type": "number"}, "warm": {"type": "number"}, "tint": {"type": "number"}, "hue": {"type": "array", "items": {"type": "number"}}, "sat": {"type": "array", "items": {"type": "number"}}}), &["monitor"]),
         t("set_correction", "Turn a monitor's calibration curves on, off (to compare) or restore the curves that were there before HUE.", serde_json::json!({"monitor": mon, "mode": {"type": "string", "enum": ["on", "off", "restore"]}}), &["monitor", "mode"]),
         t("set_gamut_matching", "Turn Windows 11 hardware gamut matching (MHC2 profile) on or off for a wider-gamut monitor.", serde_json::json!({"monitor": mon, "on": {"type": "boolean"}}), &["monitor", "on"]),
+        t("match_backlight", "Background job: find the backlight (DDC) at which this monitor's white is as bright as the reference's, measuring with the sensor. The user must hang the sensor on the monitor; then press_start.", serde_json::json!({"monitor": mon}), &["monitor"]),
+        t("set_backlight_trim", "Per-monitor backlight trim for auto-brightness, percent of brightness (−50…+100). Positive = brighter.", serde_json::json!({"monitor": mon, "percent": {"type": "number"}}), &["monitor", "percent"]),
         t("set_backlight", "Set monitor backlight brightness via DDC/CI, 0–100.", serde_json::json!({"monitor": mon, "value": {"type": "integer", "minimum": 0, "maximum": 100}}), &["monitor", "value"]),
     ])
 }
@@ -1490,6 +1537,7 @@ impl App {
                         Ok(format!("RGB {rgb:?} → Y {:.1}{}", x[1], de.map(|d| format!(", ΔE {d:.2}")).unwrap_or_default()))
                     });
                 }
+                "match_backlight" => self.start_backlight_match(ctx, i),
                 "apply_manual" => { let c0 = self.cur; self.cur = i; self.visual_update(); self.set_ramp(i, 0); self.cur = c0; self.store.lock().unwrap().save() }
                 "set_correction" => self.set_ramp(i, match a["mode"].as_str() { Some("off") => 1, Some("restore") => 2, _ => 0 }),
                 _ => {}
@@ -1517,6 +1565,7 @@ fn mcp_call(name: &str, a: &serde_json::Value, st: &Arc<Mutex<Store>>, sh: &Arc<
                 "result": t.and_then(|t| t.verdict.as_ref()).map(|v| json!({"grade": v.grade(), "mean_de": v.mean, "p95_de": v.p95, "max_de": v.max, "gray_de": v.gray_mean, "white_de": v.white_de})),
                 "gamut_gap_dxy": t.map(|t| t.gap), "gamut_matching_on": t.map(|t| t.gamut_on), "gamut_matching_available": t.map(|t| !t.gamut_icc.is_empty()),
                 "manual": t.map(|t| json!({"gain": t.manual.gain, "lift": t.manual.lift, "gamma": t.manual.gamma, "black": t.manual.black, "white": t.manual.white, "hue": t.manual.hue, "sat": t.manual.sat, "warm": t.warm, "tint": t.tint})),
+                "backlight": s.bright.mons.get(&m.id).map(|b| json!({"ddc": b.last, "trim_percent": b.trim, "max_nits": hue::bright::max_nits(&b.table)})),
                 "profile": t.map(|t| if t.gamut_on { t.gamut_icc.clone() } else { t.icc.clone() }) }) }).collect();
             let n = h.log.len();
             Ok(json!({"monitors": ms, "reference_measured": !s.reference.is_empty(),
@@ -1530,6 +1579,12 @@ fn mcp_call(name: &str, a: &serde_json::Value, st: &Arc<Mutex<Store>>, sh: &Arc<
             let rows = |v: &[Meas]| v.iter().map(|m| json!({"rgb": m.rgb, "xyz": m.xyz})).collect::<Vec<_>>();
             Ok(json!({"reference": rows(&s.reference), "final": t.map(|t| rows(&t.final_meas)), "scale": t.map(|t| t.scale),
                 "verify": t.and_then(|t| t.verdict.as_ref()).map(|v| v.rows.iter().map(|r| json!({"rgb": r.0, "expected": r.1, "measured": r.2, "de2000": r.3})).collect::<Vec<_>>())}))
+        }
+        "match_backlight" => { need_idle()?; mcp_idx(mons, a)?; if st.lock().unwrap().reference.is_empty() { return Err("no reference yet: call start_reference first".into()) } show(); queue(name); Ok(json!({"started": true, "note": "ask the user to place the sensor on this monitor, then press_start; poll get_status"})) }
+        "set_backlight_trim" => {
+            let i = mcp_idx(mons, a)?; let p = a["percent"].as_f64().ok_or("percent required")?.clamp(-50.0, 100.0);
+            let mut s = st.lock().unwrap(); s.bright.mons.entry(mons[i].id.clone()).or_default().trim = p; s.save();
+            Ok(json!({"ok": true, "trim_percent": p, "note": "applied by auto-brightness on its next tick"}))
         }
         "start_reference" | "verify" | "start_match" | "measure_color" => {
             need_idle()?;
