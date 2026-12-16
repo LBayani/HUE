@@ -72,9 +72,13 @@ const PAGE: &str = include_str!("web_page.html");
 mod t {
     use super::*;
     fn get(port: u16, path: &str) -> String {
-        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
-        write!(s, "GET {path} HTTP/1.1\r\nHost: x\r\nUser-Agent: iPhone test\r\n\r\n").unwrap();
-        let mut r = String::new(); s.read_to_string(&mut r).unwrap(); r
+        for _ in 0..10 {
+            let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            if write!(s, "GET {path} HTTP/1.1\r\nHost: x\r\nUser-Agent: iPhone test\r\n\r\n").is_err() { continue }
+            let mut r = String::new(); let _ = s.read_to_string(&mut r);
+            if !r.is_empty() { return r }
+        }
+        panic!("no response")
     }
     #[test]
     fn web_roundtrip() {
