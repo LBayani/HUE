@@ -96,3 +96,26 @@ pub fn install_icc(path: &std::path::Path, device_id: &str) -> Result<()> {
     }
     Ok(())
 }
+
+// ---- Окна патчей: ставим их сами в физических пикселях (не зависит от масштаба Windows) ----
+use windows_sys::Win32::UI::WindowsAndMessaging as wmx;
+/// Прямоугольник окна [x, y, w, h] в физических пикселях и признак «свёрнуто».
+pub fn win_rect(title: &str) -> Option<([i32; 4], bool)> {
+    let t = w(title);
+    unsafe {
+        let h = wmx::FindWindowW(null(), t.as_ptr());
+        if h.is_null() { return None }
+        let mut r: RECT = std::mem::zeroed();
+        if wmx::GetWindowRect(h, &mut r) == 0 { return None }
+        Some(([r.left, r.top, r.right - r.left, r.bottom - r.top], wmx::IsIconic(h) != 0))
+    }
+}
+/// Поставить окно в r = [x, y, w, h] (физические пиксели), поверх всех. false — окно ещё не создано.
+pub fn place(title: &str, r: [i32; 4]) -> bool {
+    let t = w(title);
+    unsafe {
+        let h = wmx::FindWindowW(null(), t.as_ptr());
+        if h.is_null() { return false }
+        wmx::SetWindowPos(h, wmx::HWND_TOPMOST, r[0], r[1], r[2], r[3], wmx::SWP_NOACTIVATE | wmx::SWP_SHOWWINDOW) != 0
+    }
+}

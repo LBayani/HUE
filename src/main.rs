@@ -35,9 +35,9 @@ struct SensorCorr { #[serde(default)] per_patch: Vec<([u8; 3], f64, f64, f64)>, 
 #[derive(Serialize, Deserialize, Clone, Default)]
 struct Target { vcgt: Vec<Vec<u16>>, backup: Vec<Vec<u16>>, scale: f64, ramp_meas: Vec<Meas>, ramp_vcgt: Vec<Vec<u16>>, warm: f64, tint: f64, verdict: Option<Verdict>, icc: String, date: u64 }
 #[derive(Serialize, Deserialize, Clone)]
-struct Store { #[serde(default)] lang: Option<String>, #[serde(default)] synth_ref: bool, #[serde(default)] synth_nits: f64, #[serde(default)] winpos: HashMap<String, [f32; 2]>, #[serde(default)] bright: Bright, #[serde(default)] precise: bool, #[serde(default)] win: HashMap<String, [f32; 2]>, sensor: Option<SensorCorr>, reference: Vec<Meas>, ref_id: String, ref_date: u64, passport: String, targets: HashMap<String, Target>, patch_mm: f64, delay_ms: u64, primaries: String, iters: usize }
+struct Store { #[serde(default)] winphys: HashMap<String, [i32; 4]>, #[serde(default)] lang: Option<String>, #[serde(default)] synth_ref: bool, #[serde(default)] synth_nits: f64, #[serde(default)] winpos: HashMap<String, [f32; 2]>, #[serde(default)] bright: Bright, #[serde(default)] precise: bool, #[serde(default)] win: HashMap<String, [f32; 2]>, sensor: Option<SensorCorr>, reference: Vec<Meas>, ref_id: String, ref_date: u64, passport: String, targets: HashMap<String, Target>, patch_mm: f64, delay_ms: u64, primaries: String, iters: usize }
 impl Default for Store {
-    fn default() -> Self { Store { lang: None, synth_ref: false, synth_nits: 120.0, winpos: HashMap::new(), bright: Bright::default(), precise: false, win: HashMap::new(), sensor: None, reference: vec![], ref_id: String::new(), ref_date: 0, targets: HashMap::new(), patch_mm: 140.0, delay_ms: 150, primaries: "sRGB".into(), iters: 3,
+    fn default() -> Self { Store { winphys: HashMap::new(), lang: None, synth_ref: false, synth_nits: 120.0, winpos: HashMap::new(), bright: Bright::default(), precise: false, win: HashMap::new(), sensor: None, reference: vec![], ref_id: String::new(), ref_date: 0, targets: HashMap::new(), patch_mm: 140.0, delay_ms: 150, primaries: "sRGB".into(), iters: 3,
         passport: hue::i18n::tr("PA279CRV: Preset sRGB, яркость 50, контраст 80, 6500K, Gamma 2.2, вход Full, Gain не трогать", "PA279CRV: Preset sRGB, brightness 50, contrast 80, 6500K, Gamma 2.2, input Full, do not touch Gain").into() } }
 }
 impl Store {
@@ -265,6 +265,8 @@ struct App {
     bs: Arc<Mutex<BState>>, running: Arc<std::sync::atomic::AtomicBool>, hk_tid: u32,
     /// Геометрия окон патчей, зафиксированная при открытии: [x, y, w, h] — чтобы не дёргать окно каждый кадр.
     vp: HashMap<usize, [f32; 4]>,
+    /// Окна патчей, уже поставленные на свой монитор; recenter — вернуть все окна в центр.
+    placed: std::collections::HashSet<usize>, recenter: bool,
     #[cfg(windows)] tray: Option<tray_icon::TrayIcon>, frame: u64, hide_pending: bool,
 }
 
@@ -277,7 +279,7 @@ impl App {
         let n = mons.len();
         let mut a = App { store: Arc::new(Mutex::new(store)), sh: Default::default(), targets: (0..n).map(|i| i != refi).collect(), mons, refi, cur: 0, step: 0,
             kind: if cfg!(windows) { SensorKind::Huey } else { SensorKind::Mock }, sensor: Default::default(), sensor_name: String::new(), sensor_ok: false, rig: None,
-            started: Instant::now(), identify: None, visual: false, live: false, web: None, web_open: false, bs: Default::default(), running: Default::default(), hk_tid: 0, vp: HashMap::new(), #[cfg(windows)] tray: None, frame: 0, hide_pending: false };
+            started: Instant::now(), identify: None, visual: false, live: false, web: None, web_open: false, bs: Default::default(), running: Default::default(), hk_tid: 0, vp: HashMap::new(), placed: Default::default(), recenter: false, #[cfg(windows)] tray: None, frame: 0, hide_pending: false };
         a.cur = (0..n).find(|&i| a.targets[i]).unwrap_or(0);
         a.connect();
         for (i, m) in a.mons.iter().enumerate() { a.store.lock().unwrap().bright.mons.entry(m.id.clone()).or_insert(MonBright { managed: i != a.refi, ..Default::default() }); }
@@ -556,14 +558,16 @@ impl eframe::App for App {
                 let mut act = 0;
                 if wg {
                     hint(ui, hue::i18n::tr("Повесьте датчик на серый квадрат (он появился на нужном мониторе) и нажмите «Пуск».", "Place the sensor on the grey square (it appeared on the right monitor) and press “Start”."));
-                    ui.horizontal(|ui| { if big(ui, hue::i18n::tr("▶  Пуск", "▶  Start")) { act = 1 } if pill(ui, hue::i18n::tr("Отмена", "Cancel")) { act = 3 } });
+                    ui.horizontal(|ui| { if big(ui, hue::i18n::tr("▶  Пуск", "▶  Start")) { act = 1 } if pill(ui, hue::i18n::tr("Отмена", "Cancel")) { act = 3 }
+                        if pill(ui, tr("⤢ Окно не видно? Вернуть на экран", "⤢ Can’t see the window? Bring it back")) { self.recenter = true } });
                 } else {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(format!("{:>3.0}%", pr * 100.0)).monospace().size(14.0).color(ACC));
                         ui.label(RichText::new(stt).monospace().size(13.0).color(INK));
                     });
                     ui.horizontal(|ui| { if pill(ui, if pz { hue::i18n::tr("▶ Продолжить", "▶ Resume") } else { hue::i18n::tr("⏸ Пауза", "⏸ Pause") }) { act = 2 }
-                        if pill(ui, hue::i18n::tr("■ Остановить", "■ Stop")) { act = 3 } });
+                        if pill(ui, hue::i18n::tr("■ Остановить", "■ Stop")) { act = 3 }
+                        if pill(ui, tr("⤢ Вернуть окна на экран", "⤢ Bring windows back")) { self.recenter = true } });
                 }
                 let mut s = self.sh.lock().unwrap();
                 match act { 1 => s.go = true, 2 => s.paused = !s.paused, 3 => s.stop = true, _ => {} }
@@ -762,6 +766,7 @@ impl App {
         ui.label((if hue::i18n::en() { format!("Sensor: {}", self.sensor_name) } else { format!("Датчик: {}", self.sensor_name) }));
         ui.horizontal(|ui| { ui.radio_value(&mut self.kind, SensorKind::Huey, "Huey"); ui.radio_value(&mut self.kind, SensorKind::Mock, hue::i18n::tr("Демо", "Demo")); if ui.button(hue::i18n::tr("Переподключить", "Reconnect")).clicked() { self.connect() } });
         let mut st = self.store.lock().unwrap();
+        if ui.button(tr("Сбросить размер и место окон с цветом", "Reset size and position of colour windows")).clicked() { st.winphys.clear(); st.winpos.clear(); st.win.clear(); self.recenter = true; }
         ui.add(egui::Slider::new(&mut st.patch_mm, 60.0..=300.0).text(hue::i18n::tr("размер окна по умолчанию, мм", "default window size, mm")));
         ui.horizontal(|ui| { ui.label(hue::i18n::tr("Скорость замера:", "Measurement speed:")); ui.radio_value(&mut st.precise, false, hue::i18n::tr("быстро", "fast")); ui.radio_value(&mut st.precise, true, hue::i18n::tr("точно (медленнее, лучше для тёмных)", "precise (slower, better for dark patches)")); });
         ui.add(egui::Slider::new(&mut st.delay_ms, 50..=2000).text(hue::i18n::tr("пауза на отклик матрицы, мс", "panel response delay, ms")));
@@ -786,6 +791,8 @@ impl App {
         let big = self.identify.is_some();
         let open: Vec<usize> = items.iter().map(|x| x.0).collect();
         self.vp.retain(|k, _| open.contains(k)); // окно закрылось — забываем геометрию
+        self.placed.retain(|k| open.contains(k));
+        if self.recenter { let mut st = self.store.lock().unwrap(); st.winphys.clear(); st.winpos.clear(); st.win.clear(); self.vp.clear(); self.placed.clear(); self.recenter = false; }
         for (m, rgb, label) in items {
             let Some(mon) = self.mons.get(m).cloned() else { continue };
             // геометрию считаем один раз при открытии окна: сохранённая пользователем или по центру монитора
@@ -794,12 +801,16 @@ impl App {
                 let side = (mm * mon.px_mm) as f32 / ppp;
                 let [w, h] = if big { [420.0, 420.0] } else { st.win.get(&mon.id).copied().unwrap_or([side + 40.0, side + 76.0]) };
                 let (cx, cy) = ((mon.rect[0] + mon.rect[2]) as f32 / 2.0 / ppp, (mon.rect[1] + mon.rect[3]) as f32 / 2.0 / ppp);
-                let [x, y] = if big { [cx - w / 2.0, cy - h / 2.0] } else { st.winpos.get(&mon.id).copied().unwrap_or([cx - w / 2.0, cy - h / 2.0]) };
+                let (l, t, r, b) = (mon.rect[0] as f32 / ppp, mon.rect[1] as f32 / ppp, mon.rect[2] as f32 / ppp, mon.rect[3] as f32 / ppp);
+                let on_mon = |p: &[f32; 2]| p[0] >= l - 20.0 && p[1] >= t - 20.0 && p[0] + 100.0 <= r && p[1] + 100.0 <= b;
+                let [x, y] = if big { [cx - w / 2.0, cy - h / 2.0] } else { st.winpos.get(&mon.id).copied().filter(on_mon).unwrap_or([cx - w / 2.0, cy - h / 2.0]) };
+                let (w, h) = (w.min((r - l) * 0.9), h.min((b - t) * 0.9));
                 [x, y, w, h]
             });
             let label = if waiting { hue::i18n::tr("Повесьте датчик сюда. Не помещается — растяните окно за край", "Place the sensor here. Doesn’t fit? Drag the window edge").to_string() } else { label };
             let mut geo = None;
-            ctx.show_viewport_immediate(ViewportId::from_hash_of(("patch", m)), ViewportBuilder::default().with_title(hue::i18n::tr("HUE — потяните за край, чтобы увеличить", "HUE — drag the edge to enlarge"))
+            let title = format!("HUE {} · {}", m + 1, hue::i18n::tr("потяните за край, чтобы увеличить", "drag the edge to enlarge"));
+            ctx.show_viewport_immediate(ViewportId::from_hash_of(("patch", m)), ViewportBuilder::default().with_title(title.clone())
                 .with_inner_size([g[2], g[3]]).with_position([g[0], g[1]]).with_min_inner_size([200.0, 236.0]).with_resizable(true)
                 .with_window_level(egui::WindowLevel::AlwaysOnTop), |c, _| {
                 geo = c.input(|i| { let v = i.viewport(); v.outer_rect.zip(v.inner_rect) });
@@ -818,13 +829,38 @@ impl App {
                     if ui.rect_contains_pointer(sq) { c.set_cursor_icon(egui::CursorIcon::None); }
                 });
             });
+            // Windows: ставим окно сами в физических пикселях монитора и проверяем, что оно на экране
+            #[cfg(windows)]
+            {
+                let mr = mon.rect;
+                let (mw, mh) = (mr[2] - mr[0], mr[3] - mr[1]);
+                let inside = |r: &[i32; 4]| {
+                    let ix = (r[0] + r[2]).min(mr[2]) - r[0].max(mr[0]);
+                    let iy = (r[1] + r[3]).min(mr[3]) - r[1].max(mr[1]);
+                    r[2] >= 150 && r[3] >= 150 && ix > 0 && iy > 0 && (ix as i64 * iy as i64) * 10 >= (r[2] as i64 * r[3] as i64) * 7
+                };
+                if !self.placed.contains(&m) {
+                    let side = (mm * mon.px_mm) as i32;
+                    let (dw, dh) = ((side + (40.0 * ppp) as i32).min(mw * 9 / 10), (side + (76.0 * ppp) as i32).min(mh * 9 / 10));
+                    let saved = if big { None } else { self.store.lock().unwrap().winphys.get(&mon.id).copied().filter(|r| inside(r)) };
+                    let r = saved.map(|r| [r[0], r[1], r[2].min(mw), r[3].min(mh)])
+                        .unwrap_or([mr[0] + (mw - dw) / 2, mr[1] + (mh - dh) / 2, dw, dh]);
+                    if hue::win::place(&title, r) { self.placed.insert(m); }
+                } else if !big && self.frame % 15 == 0 {
+                    // запоминаем, куда пользователь передвинул/растянул окно — только если оно не свёрнуто и на своём мониторе
+                    if let Some((r, iconic)) = hue::win::win_rect(&title) {
+                        if !iconic && inside(&r) { self.store.lock().unwrap().winphys.insert(mon.id.clone(), r); }
+                        else if !iconic && !inside(&r) && r[0] < -5000 { self.placed.remove(&m); }
+                    }
+                }
+            }
             if !big {
                 self.sh.lock().unwrap().drawn = Some((m, rgb));
                 // запоминаем, куда пользователь передвинул и как растянул окно (builder при этом не меняется — окно не прыгает)
                 if let Some((o, i)) = geo {
                     let mut st = self.store.lock().unwrap();
                     st.win.insert(mon.id.clone(), [i.width(), i.height()]);
-                    st.winpos.insert(mon.id.clone(), [o.min.x, o.min.y]);
+                    if o.min.x > -5000.0 && o.min.y > -5000.0 { st.winpos.insert(mon.id.clone(), [o.min.x, o.min.y]); }
                 }
             }
         }
