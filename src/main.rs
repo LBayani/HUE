@@ -33,7 +33,7 @@ fn data_dir() -> PathBuf {
 #[derive(Serialize, Deserialize, Clone, Default)]
 struct SensorCorr { #[serde(default)] per_patch: Vec<([u8; 3], f64, f64, f64)>, m: M3, date: u64, ref_id: String, de_before: f64, de_after: f64, gamma: f64, mode: String }
 #[derive(Serialize, Deserialize, Clone, Default)]
-struct Target { #[serde(default)] gamut_icc: String, #[serde(default)] gamut_on: bool, #[serde(default)] manual: Manual, #[serde(default)] gap: f64, #[serde(default)] final_meas: Vec<Meas>, vcgt: Vec<Vec<u16>>, backup: Vec<Vec<u16>>, scale: f64, ramp_meas: Vec<Meas>, ramp_vcgt: Vec<Vec<u16>>, warm: f64, tint: f64, verdict: Option<Verdict>, icc: String, date: u64 }
+struct Target { #[serde(default)] gamut_m: Option<M3>, #[serde(default)] gamut_icc: String, #[serde(default)] gamut_on: bool, #[serde(default)] manual: Manual, #[serde(default)] gap: f64, #[serde(default)] final_meas: Vec<Meas>, vcgt: Vec<Vec<u16>>, backup: Vec<Vec<u16>>, scale: f64, ramp_meas: Vec<Meas>, ramp_vcgt: Vec<Vec<u16>>, warm: f64, tint: f64, verdict: Option<Verdict>, icc: String, date: u64 }
 #[derive(Serialize, Deserialize, Clone)]
 struct Store { #[serde(default = "yes")] mcp: bool, #[serde(default)] precise_match: bool, #[serde(default)] winphys: HashMap<String, [i32; 4]>, #[serde(default)] lang: Option<String>, #[serde(default)] synth_ref: bool, #[serde(default)] synth_nits: f64, #[serde(default)] winpos: HashMap<String, [f32; 2]>, #[serde(default)] bright: Bright, #[serde(default)] precise: bool, #[serde(default)] win: HashMap<String, [f32; 2]>, sensor: Option<SensorCorr>, reference: Vec<Meas>, ref_id: String, ref_date: u64, passport: String, targets: HashMap<String, Target>, patch_mm: f64, delay_ms: u64, primaries: String, iters: usize }
 fn yes() -> bool { true }
@@ -235,8 +235,10 @@ fn do_match(c: &mut Ctx, st: &Arc<Mutex<Store>>, ti: usize, tm: &Mon, rname: &st
     std::fs::write(dir.join("ref_to_target_33.cube"), export::cube_m(&refm, &fm, sc, 33, &man))?;
     // Охват шире эталона → матрица MHC2: Windows 11 сама пересчитывает цвета всего экрана
     let mut gamut_icc = String::new();
+    let mut gamut_m = None;
     if gap > 0.015 {
         if let Some(a) = gamut_matrix(&refm, &fm, sc) {
+            gamut_m = Some(mhc2_matrix(&a));
             let mut look = refm.clone();
             look.m = look.m.map(|r| r.map(|x| x * sc)); look.black = look.black.map(|x| x * sc); look.white = look.white.map(|x| x * sc);
             let p = dir.join(format!("HUE_{}_gamut.icc", tm.id));
@@ -249,7 +251,7 @@ fn do_match(c: &mut Ctx, st: &Arc<Mutex<Store>>, ti: usize, tm: &Mon, rname: &st
     let mut s = st.lock().unwrap();
     let t = s.targets.entry(tm.id.clone()).or_default();
     *t = Target { manual: man.clone(), gap, final_meas: fin.clone(), vcgt: v2vec(&v), backup: if t.backup.is_empty() { v2vec(&backup) } else { t.backup.clone() }, scale: sc,
-        ramp_meas: last.0, ramp_vcgt: v2vec(&last.1), warm, tint, verdict: None, icc: icc.to_string_lossy().into(), date: now(), gamut_on: use_gamut, gamut_icc: gamut_icc.clone() };
+        ramp_meas: last.0, ramp_vcgt: v2vec(&last.1), warm, tint, verdict: None, icc: icc.to_string_lossy().into(), date: now(), gamut_on: use_gamut, gamut_icc: gamut_icc.clone(), gamut_m };
     drop(s);
     #[cfg(windows)]
     if c.rig.is_none() { let prof = if use_gamut { PathBuf::from(&gamut_icc) } else { icc.clone() }; if let Err(e) = hue::win::install_icc(&prof, &tm.device_id) { c.sh.lock().unwrap().log((if hue::i18n::en() { format!("Windows profile not assigned: {e}") } else { format!("Профиль Windows не назначен: {e}") })) } }
@@ -262,7 +264,7 @@ fn do_match(c: &mut Ctx, st: &Arc<Mutex<Store>>, ti: usize, tm: &Mon, rname: &st
 fn do_verify(c: &mut Ctx, st: &Arc<Mutex<Store>>, ti: usize, tm: &Mon) -> Result<String> {
     let (corr, reference, t) = { let s = st.lock().unwrap(); (s.corr(), s.reference.clone(), s.targets.get(&tm.id).cloned()) };
     let t = t.ok_or((if hue::i18n::en() { anyhow!("monitor is not matched yet") } else { anyhow!("монитор ещё не подогнан") }))?;
-    c.ramps.set(ti, &vec2v(&t.vcgt))?;
+    c.ramps.set(ti, &live_ramp(&t))?;
     let sc = t.scale;
     let m = c.run_x(ti, &patchset("verify"), &corr, hue::i18n::tr("Этап 4 — проверяю результат", "Stage 4 — checking the result"), &|rgb, _| reference.iter().find(|r| r.rgb == rgb).map(|r| r.xyz.map(|x| x * sc)))?;
     let v = verify(&reference, &m, sc);
@@ -390,7 +392,7 @@ impl App {
         let t = self.store.lock().unwrap().targets.get(&id).cloned();
         let mut s = self.sh.lock().unwrap();
         let Some(t) = t else { return };
-        let v = match mode { 0 => vec2v(&t.vcgt), 1 => vcgt_identity(), _ => vec2v(&t.backup) };
+        let v = match mode { 0 => live_ramp(&t), 1 => vcgt_identity(), _ => vec2v(&t.backup) };
         match self.ramps().set(i, &v) { Ok(_) => s.log([hue::i18n::tr("Коррекция включена", "Correction on"), hue::i18n::tr("Коррекция выключена", "Correction off"), hue::i18n::tr("Возвращено как было", "Restored as it was")][mode as usize]), Err(e) => s.log((if hue::i18n::en() { format!("Error: {e}") } else { format!("Ошибка: {e}") })) }
     }
     fn visual_update(&self) {
@@ -401,7 +403,18 @@ impl App {
         let Some(m) = Model::build(&t.ramp_meas, &|ch, x| vcgt_at(&rv, ch, x)) else { return };
         let rw = st.reference.iter().find(|m| m.rgb == [255; 3]).map(|m| m.xyz).unwrap_or(D65);
         let v = apply_manual(&compute_vcgt(&st.reference, &m, t.scale, &white_shift(rw, t.warm, t.tint)), &t.manual);
-        let _ = self.ramps().set(self.cur, &v);
+        if t.gamut_on {
+            // кривые живут в профиле MHC2: перезаписать и переназначить, кривые видеокарты — нейтральные
+            if let (Some(gm), Some(refm)) = (t.gamut_m, Model::build(&st.reference, &|_, x| x)) {
+                let mut look = refm; let sc = t.scale;
+                look.m = look.m.map(|r| r.map(|x| x * sc)); look.black = look.black.map(|x| x * sc); look.white = look.white.map(|x| x * sc);
+                let p = PathBuf::from(&t.gamut_icc);
+                if std::fs::write(&p, export::icc_mhc2("HUE (gamut)", &look, &v, Some(&gm))).is_ok() {
+                    #[cfg(windows)] { let _ = hue::win::install_icc(&p, &self.mons[self.cur].device_id); }
+                }
+            }
+            let _ = self.ramps().set(self.cur, &vcgt_identity());
+        } else { let _ = self.ramps().set(self.cur, &v); }
         drop(st);
         self.store.lock().unwrap().targets.get_mut(&id).unwrap().vcgt = v2vec(&v);
     }
@@ -1347,7 +1360,7 @@ impl App {
                             let p = if gon { icc.clone() } else { gi.clone() };
                             #[cfg(windows)] let r = hue::win::install_icc(std::path::Path::new(&p), &dev).map_err(|e| e.to_string());
                             #[cfg(not(windows))] let r: Result<(), String> = { let _ = (&p, &dev); Ok(()) };
-                            match r { Ok(()) => { let mut st = self.store.lock().unwrap(); st.targets.get_mut(&id).unwrap().gamut_on = !gon; st.save(); }
+                            match r { Ok(()) => { { let mut st = self.store.lock().unwrap(); st.targets.get_mut(&id).unwrap().gamut_on = !gon; st.save(); } let c = self.cur; self.set_ramp(c, 0); }
                                 Err(e) => self.sh.lock().unwrap().log(e) }
                         }
                     });
@@ -1559,7 +1572,8 @@ fn mcp_call(name: &str, a: &serde_json::Value, st: &Arc<Mutex<Store>>, sh: &Arc<
             let p = if on { t.gamut_icc.clone() } else { t.icc.clone() };
             #[cfg(windows)] hue::win::install_icc(std::path::Path::new(&p), &mons[i].device_id).map_err(|e| e.to_string())?;
             let _ = &p;
-            t.gamut_on = on; s.save();
+            t.gamut_on = on; s.save(); drop(s);
+            q.lock().unwrap().push(("set_correction".into(), json!({"monitor": i, "mode": "on"}))); ui.request_repaint();
             Ok(json!({"ok": true, "profile": p}))
         }
         "set_backlight" => {
@@ -1609,3 +1623,6 @@ impl App {
             "Security: the server listens on this computer only (127.0.0.1); it is not reachable from the network or from websites. The agent only reads the sensor."));
     }
 }
+
+/// Кривые для видеокарты: при подгонке охвата они уже внутри профиля MHC2 — тогда нейтральные.
+fn live_ramp(t: &Target) -> Vcgt { if t.gamut_on && t.gamut_m.is_some() { vcgt_identity() } else { vec2v(&t.vcgt) } }

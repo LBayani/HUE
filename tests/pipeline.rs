@@ -126,6 +126,11 @@ fn gamut_correction_wide_monitor() {
     // ICC с тегом MHC2 собирается и имеет 12 тегов
     let p = icc_mhc2("t", &fin, &v, Some(&m));
     assert_eq!(u32::from_be_bytes([p[128], p[129], p[130], p[131]]), 12);
-    assert!(p.windows(4).any(|w| w == b"MHC2") && p.windows(4).any(|w| w == b"sf32"));
+    assert!(p.windows(4).any(|w| w == b"MHC2") && p.windows(4).filter(|w| *w == b"sf32").count() == 3);
+    // в MHC2 лежат кривые, vcgt — тождественный
+    let i = p.windows(8).position(|w| w == b"MHC2\0\0\0\0").unwrap();
+    assert_eq!(u32::from_be_bytes(p[i + 8..i + 12].try_into().unwrap()), 256);
+    let l = i + 84 + 8 + 4 * 255; let last = u32::from_be_bytes(p[l..l + 4].try_into().unwrap()) as f64 / 65536.0;
+    assert!((last - v[0][255] as f64 / 65535.0).abs() < 1e-3);
     d.black = [0.0; 3];
 }
