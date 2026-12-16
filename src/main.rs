@@ -321,7 +321,8 @@ fn do_hw_balance(c: &mut Ctx, st: &Arc<Mutex<Store>>, ti: usize, tm: &Mon) -> Re
     c.undo_ddc.push((ti, tm.dev.clone(), 0x10, b0));
     c.ramps.set(ti, &vcgt_identity())?; // меряем «голый» монитор, без кривых видеокарты
     c.total = 24;
-    let settle = || std::thread::sleep(Duration::from_millis(if rig.is_some() { 10 } else { 1200 }));
+    // мониторы применяют команды DDC с задержкой, особенно усиление R/G/B
+    let settle = || std::thread::sleep(Duration::from_millis(if rig.is_some() { 10 } else { 2000 }));
     let lab = tr("Баланс белого: меряю белый", "White balance: measuring white");
     fn white(c: &mut Ctx, ti: usize, corr: &M3, lab: &str) -> Result<V3> { Ok(c.run(ti, &[[255; 3]], corr, lab)?[0].xyz) }
     let w_start = white(c, ti, &corr, lab)?;
@@ -333,19 +334,28 @@ fn do_hw_balance(c: &mut Ctx, st: &Arc<Mutex<Store>>, ti: usize, tm: &Mon) -> Re
     let bright_ok = (w_b[1] - w_start[1]).abs() / w_start[1].max(1e-6) > 0.03;
     // итерации: чувствительность белого к каждому каналу → решение «уменьшать только лишние каналы»
     let mut w = white(c, ti, &corr, lab)?;
-    for _ in 0..3 {
+    let mut rgb_note = String::new();
+    'bal: for _ in 0..3 {
         let xy = xyz_to_xy(w);
         if (xy[0] - txy[0]).hypot(xy[1] - txy[1]) < 0.0015 { break }
         let mut j = [[0.0f64; 3]; 3];
         for k in 0..3 {
-            let d = if g[k] > 15 { -10 } else { 10 };
+            let d = if g[k] > 25 { -20 } else { 20 };
             vcp_set(&rig, ti, &tm.dev, codes[k], (g[k] + d) as u32)?; settle();
             let wk = white(c, ti, &corr, lab)?;
             vcp_set(&rig, ti, &tm.dev, codes[k], g[k] as u32)?;
             for r in 0..3 { j[r][k] = (wk[r] - w[r]) / d as f64 }
         }
         settle();
-        if (0..3).any(|k| (0..3).map(|r| j[r][k].abs()).sum::<f64>() < 1e-3 * w[1].max(1.0)) { return Err(no_rgb()) }
+        // отклик белого на шаг 20 по каждому каналу, % от яркости
+        let resp: Vec<f64> = (0..3).map(|k| (0..3).map(|r| j[r][k].abs()).sum::<f64>() * 20.0 / w[1].max(1e-6) * 100.0).collect();
+        if resp.iter().any(|x| *x < 1.0) {
+            // монитор принял команды, но цвет не поменялся — баланс сделают кривые видеокарты
+            for k in 0..3 { let _ = vcp_set(&rig, ti, &tm.dev, codes[k], g[k] as u32); }
+            rgb_note = if hue::i18n::en() { format!(" R/G/B over DDC barely change the white (R {:.1}%, G {:.1}%, B {:.1}%) — this monitor ignores them; white will be balanced by the curves.", resp[0], resp[1], resp[2]) }
+                else { format!(" R/G/B по DDC почти не меняют белый (R {:.1}%, G {:.1}%, B {:.1}%) — монитор их игнорирует; белый выровняют кривые при подгонке.", resp[0], resp[1], resp[2]) };
+            break 'bal;
+        }
         // W + J·d = s·T: фиксируем один канал (d=0), два других и s ищем; берём вариант, где каналы только убавляются и белый ярче
         let mut best: Option<([f64; 3], f64)> = None;
         for f in 0..3 {
@@ -357,7 +367,7 @@ fn do_hw_balance(c: &mut Ctx, st: &Arc<Mutex<Store>>, ti: usize, tm: &Mon) -> Re
             let ok = (0..3).all(|k| { let n = g[k] as f64 + d[k]; n >= 5.0 && n <= gmax[k] as f64 + 0.5 }) && x[2] > 0.0;
             if ok && best.map(|(_, s)| x[2] > s).unwrap_or(true) { best = Some((d, x[2])) }
         }
-        let Some((d, _)) = best else { break };
+        let Some((d, _)) = best else { break 'bal };
         for k in 0..3 { g[k] = (g[k] as f64 + d[k]).round().clamp(5.0, gmax[k] as f64) as i32; vcp_set(&rig, ti, &tm.dev, codes[k], g[k] as u32)?; }
         settle();
         w = white(c, ti, &corr, lab)?;
@@ -375,6 +385,7 @@ fn do_hw_balance(c: &mut Ctx, st: &Arc<Mutex<Store>>, ti: usize, tm: &Mon) -> Re
     };
     { let mut s = st.lock().unwrap(); s.bright.mons.entry(tm.id.clone()).or_default().last = Some(bl); s.save(); }
     c.undo_ddc.clear(); // успех: новые настройки монитора оставляем
+    let bnote = format!("{bnote}{rgb_note}");
     let (a, b) = (xyz_to_xy(w_start), xyz_to_xy(w));
     let de = de_xyz(rw.map(|x| x * w[1] / rw[1]), w, rw.map(|x| x * w[1] / rw[1]));
     Ok(if hue::i18n::en() { format!("White without curves: x {:.4} y {:.4} → x {:.4} y {:.4} (reference x {:.4} y {:.4}, ΔE {de:.1}). R/G/B gains {} / {} / {}.{bnote} Now press “Match” for this monitor.", a[0], a[1], b[0], b[1], txy[0], txy[1], g[0], g[1], g[2]) }
