@@ -24,11 +24,11 @@ unsafe extern "system" fn cb(h: gdi::HMONITOR, _: gdi::HDC, _: *mut RECT, l: LPA
 fn with_phys<T>(dev: &str, f: impl Fn(dd::PHYSICAL_MONITOR) -> Result<T>) -> Result<T> {
     let mut v: Vec<(gdi::HMONITOR, String)> = vec![];
     unsafe { gdi::EnumDisplayMonitors(null_mut(), null(), Some(cb), &mut v as *mut _ as LPARAM) };
-    let Some((h, _)) = v.into_iter().find(|(_, d)| d == dev) else { (if crate::i18n::en() { bail!("monitor {dev} not found") } else { bail!("монитор {dev} не найден") }) };
+    let Some((h, _)) = v.into_iter().find(|(_, d)| d == dev) else { if crate::i18n::en() { bail!("monitor {dev} not found") } else { bail!("монитор {dev} не найден") } };
     let mut n = 0u32;
-    if unsafe { dd::GetNumberOfPhysicalMonitorsFromHMONITOR(h, &mut n) } == 0 || n == 0 { (if crate::i18n::en() { bail!("DDC/CI is not available for {dev}") } else { bail!("DDC/CI недоступен для {dev}") }) }
+    if unsafe { dd::GetNumberOfPhysicalMonitorsFromHMONITOR(h, &mut n) } == 0 || n == 0 { if crate::i18n::en() { bail!("DDC/CI is not available for {dev}") } else { bail!("DDC/CI недоступен для {dev}") } }
     let mut arr: Vec<dd::PHYSICAL_MONITOR> = vec![unsafe { std::mem::zeroed() }; n as usize];
-    if unsafe { dd::GetPhysicalMonitorsFromHMONITOR(h, n, arr.as_mut_ptr()) } == 0 { (if crate::i18n::en() { bail!("DDC/CI is not available for {dev}") } else { bail!("DDC/CI недоступен для {dev}") }) }
+    if unsafe { dd::GetPhysicalMonitorsFromHMONITOR(h, n, arr.as_mut_ptr()) } == 0 { if crate::i18n::en() { bail!("DDC/CI is not available for {dev}") } else { bail!("DDC/CI недоступен для {dev}") } }
     let r = f(arr[0]);
     unsafe { dd::DestroyPhysicalMonitors(n, arr.as_ptr()) };
     r
@@ -36,24 +36,24 @@ fn with_phys<T>(dev: &str, f: impl Fn(dd::PHYSICAL_MONITOR) -> Result<T>) -> Res
 /// (текущее, максимум) для VCP-кода.
 pub fn ddc_get(dev: &str, code: u8) -> Result<(u32, u32)> {
     with_phys(dev, |p| { let (mut c, mut m, mut t) = (0u32, 0u32, 0);
-        if unsafe { dd::GetVCPFeatureAndVCPFeatureReply(p.hPhysicalMonitor, code, &mut t, &mut c, &mut m) } == 0 { (if crate::i18n::en() { bail!("monitor did not answer over DDC/CI (enable DDC/CI in its menu)") } else { bail!("монитор не ответил по DDC/CI (включите DDC/CI в его меню)") }) }
+        if unsafe { dd::GetVCPFeatureAndVCPFeatureReply(p.hPhysicalMonitor, code, &mut t, &mut c, &mut m) } == 0 { if crate::i18n::en() { bail!("monitor did not answer over DDC/CI (enable DDC/CI in its menu)") } else { bail!("монитор не ответил по DDC/CI (включите DDC/CI в его меню)") } }
         Ok((c, m)) })
 }
 pub fn ddc_set(dev: &str, code: u8, val: u32) -> Result<()> {
-    with_phys(dev, |p| { if unsafe { dd::SetVCPFeature(p.hPhysicalMonitor, code, val) } == 0 { (if crate::i18n::en() { bail!("monitor rejected the DDC/CI command") } else { bail!("монитор не принял команду DDC/CI") }) } Ok(()) })
+    with_phys(dev, |p| { if unsafe { dd::SetVCPFeature(p.hPhysicalMonitor, code, val) } == 0 { if crate::i18n::en() { bail!("monitor rejected the DDC/CI command") } else { bail!("монитор не принял команду DDC/CI") } } Ok(()) })
 }
 
 const RUN: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 pub fn set_autostart(on: bool) -> Result<()> {
     unsafe {
         let mut hk: reg::HKEY = null_mut();
-        if reg::RegOpenKeyExW(reg::HKEY_CURRENT_USER, w(RUN).as_ptr(), 0, reg::KEY_SET_VALUE, &mut hk) != 0 { (if crate::i18n::en() { bail!("no access to autostart") } else { bail!("нет доступа к автозапуску") }) }
+        if reg::RegOpenKeyExW(reg::HKEY_CURRENT_USER, w(RUN).as_ptr(), 0, reg::KEY_SET_VALUE, &mut hk) != 0 { if crate::i18n::en() { bail!("no access to autostart") } else { bail!("нет доступа к автозапуску") } }
         let r = if on {
             let cmd = w(&format!("\"{}\" --daemon", std::env::current_exe()?.display()));
             reg::RegSetValueExW(hk, w("HUE").as_ptr(), 0, reg::REG_SZ, cmd.as_ptr() as *const u8, (cmd.len() * 2) as u32)
         } else { reg::RegDeleteValueW(hk, w("HUE").as_ptr()); 0 };
         reg::RegCloseKey(hk);
-        if r != 0 { (if crate::i18n::en() { bail!("could not write autostart") } else { bail!("не удалось записать автозапуск") }) }
+        if r != 0 { if crate::i18n::en() { bail!("could not write autostart") } else { bail!("не удалось записать автозапуск") } }
     }
     Ok(())
 }

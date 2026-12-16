@@ -70,18 +70,18 @@ pub fn monitors() -> Vec<Monitor> {
 fn with_dc<T>(dev: &str, f: impl FnOnce(HDC) -> Result<T>) -> Result<T> {
     let d = w(dev);
     let dc = unsafe { CreateDCW(w("DISPLAY").as_ptr(), d.as_ptr(), null(), null()) };
-    if dc.is_null() { (if crate::i18n::en() { bail!("CreateDC failed for {dev}") } else { bail!("CreateDC не удался для {dev}") }) }
+    if dc.is_null() { if crate::i18n::en() { bail!("CreateDC failed for {dev}") } else { bail!("CreateDC не удался для {dev}") } }
     let r = f(dc);
     unsafe { DeleteDC(dc) };
     r
 }
 pub fn get_ramp(dev: &str) -> Result<Vcgt> {
     with_dc(dev, |dc| { let mut r = [[0u16; 256]; 3];
-        if unsafe { GetDeviceGammaRamp(dc, r.as_mut_ptr() as *mut _) } == 0 { (if crate::i18n::en() { bail!("GetDeviceGammaRamp failed") } else { bail!("GetDeviceGammaRamp не удался") }) } Ok(r) })
+        if unsafe { GetDeviceGammaRamp(dc, r.as_mut_ptr() as *mut _) } == 0 { if crate::i18n::en() { bail!("GetDeviceGammaRamp failed") } else { bail!("GetDeviceGammaRamp не удался") } } Ok(r) })
 }
 pub fn set_ramp(dev: &str, r: &Vcgt) -> Result<()> {
     with_dc(dev, |dc| { if unsafe { SetDeviceGammaRamp(dc, r.as_ptr() as *const _) } == 0 {
-        (if crate::i18n::en() { bail!("SetDeviceGammaRamp rejected by Windows (correction too strong, or HDR/ACM is on)") } else { bail!("SetDeviceGammaRamp отклонён Windows (слишком сильная коррекция или HDR/ACM включены)") }) } Ok(()) })
+        if crate::i18n::en() { bail!("SetDeviceGammaRamp rejected by Windows (correction too strong, or HDR/ACM is on)") } else { bail!("SetDeviceGammaRamp отклонён Windows (слишком сильная коррекция или HDR/ACM включены)") } } Ok(()) })
 }
 /// Устанавливает ICC в систему и назначает его монитору профилем по умолчанию (текущий пользователь).
 pub fn install_icc(path: &std::path::Path, device_id: &str) -> Result<()> {

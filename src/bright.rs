@@ -99,7 +99,7 @@ mod t {
 pub fn max_nits(table: &[(u32, f64)]) -> Option<f64> { if table.len() < 2 { None } else { table.iter().map(|p| p.1).reduce(f64::max) } }
 /// Цель для конкретного монитора: общая цель, ограниченная самым тусклым (если включено), × поправка монитора.
 pub fn mon_target(b: &Bright, target: f64, mb: &MonBright) -> f64 {
-    let cap = if b.match_dimmest { b.mons.values().filter(|m| m.managed).filter_map(|m| max_nits(&m.table).map(|x| x * (1.0 + m.trim / 100.0).max(0.1))).reduce(f64::min) } else { None };
+    let cap = if b.match_dimmest { b.mons.values().filter(|m| m.managed).filter_map(|m| max_nits(&m.table).map(|x| x / (1.0 + m.trim / 100.0).max(0.1))).reduce(f64::min) } else { None };
     let t = cap.map(|c| target.min(c)).unwrap_or(target);
     t * (1.0 + mb.trim / 100.0)
 }
@@ -109,7 +109,8 @@ pub fn search_backlight(target: f64, mut measure: impl FnMut(u32) -> anyhow::Res
     if y100 <= target { return Ok((100, y100)) }
     let y0 = measure(0)?;
     if y0 >= target { return Ok((0, y0)) }
-    let (mut lo, mut hi, mut best) = (0u32, 100u32, (100u32, y100));
+    let mut best = if (y0 - target).abs() < (y100 - target).abs() { (0u32, y0) } else { (100u32, y100) };
+    let (mut lo, mut hi) = (0u32, 100u32);
     while hi - lo > 1 {
         let mid = (lo + hi) / 2;
         let y = measure(mid)?;
@@ -132,6 +133,17 @@ mod trim_t {
         b.mons.insert("a".into(), MonBright { table: vec![(0, 50.0), (100, 300.0)], ..Default::default() });
         b.mons.insert("q".into(), MonBright { table: vec![(0, 30.0), (100, 140.0)], ..Default::default() });
         assert_eq!(mon_target(&b, 160.0, &b.mons["a"].clone()), 140.0);
+        // поправка тусклого монитора учитывается при ограничении: общая цель × (1+trim) не должна превышать его максимум
+        for trim in [20.0, -20.0] {
+            let mut b2 = b.clone(); b2.mons.get_mut("q").unwrap().trim = trim;
+            let q = b2.mons["q"].clone();
+            let tq = mon_target(&b2, 1000.0, &q);
+            assert!((tq - 140.0).abs() < 1e-9, "trim {trim}: {tq}");
+            assert!(mon_target(&b2, 1000.0, &b2.mons["a"].clone()) <= 300.0);
+        }
+        // цель у самого низа шкалы: лучшая точка — y0, а не 100
+        let (v, _) = search_backlight(40.5, |v| Ok(if v == 0 { 40.0 } else { 40.0 + 2.0 * v as f64 })).unwrap();
+        assert!(v <= 1, "{v}");
         b.match_dimmest = false;
         let mut m = b.mons["q"].clone(); m.trim = 10.0;
         assert!((mon_target(&b, 100.0, &m) - 110.0).abs() < 1e-9);

@@ -64,7 +64,7 @@ pub fn icc_mhc2(desc: &str, model: &Model, vcgt: &Vcgt, mhc2: Option<&M3>) -> Ve
     let trc = |ch: usize| -> Vec<f64> {
         let mx = model.max_c(ch).max(1e-9);
         (0..256).map(|i| { let mut x = [0.0; 3]; x[ch] = i as f64 / 255.0; let c = model.forward(x);
-            (mul(&inv(&model.m).unwrap(), [0, 1, 2].map(|k| c[k] - model.black[k]))[ch] / mx).clamp(0.0, 1.0) }).collect()
+            (mul(&inv_or_id(&model.m), [0, 1, 2].map(|k| c[k] - model.black[k]))[ch] / mx).clamp(0.0, 1.0) }).collect()
     };
     let tags: Vec<(&[u8; 4], Vec<u8>)> = vec![
         (b"desc", desc_tag(desc)), (b"cprt", text_tag("No copyright, HUE MonitorMatch")),
@@ -78,7 +78,7 @@ pub fn icc_mhc2(desc: &str, model: &Model, vcgt: &Vcgt, mhc2: Option<&M3>) -> Ve
     let mut dir = (tags.len() as u32).to_be_bytes().to_vec();
     let mut body = vec![];
     for (sig, d) in &tags {
-        while (off + body.len()) % 4 != 0 { body.push(0) }
+        while !(off + body.len()).is_multiple_of(4) { body.push(0) }
         dir.extend(*sig); dir.extend(((off + body.len()) as u32).to_be_bytes()); dir.extend((d.len() as u32).to_be_bytes());
         body.extend(d);
     }
@@ -97,7 +97,7 @@ pub fn icc_mhc2(desc: &str, model: &Model, vcgt: &Vcgt, mhc2: Option<&M3>) -> Ve
 pub fn cube(refm: &Model, tgt: &Model, s: f64, n: usize) -> String { cube_m(refm, tgt, s, n, &crate::fit::Manual::default()) }
 /// 3D LUT с ручной коррекцией оттенков (применяется к входному цвету).
 pub fn cube_m(refm: &Model, tgt: &Model, s: f64, n: usize, man: &crate::fit::Manual) -> String {
-    let mi = inv(&tgt.m).unwrap();
+    let mi = inv_or_id(&tgt.m);
     let mut o = format!("TITLE \"HUE ref->target\"\nLUT_3D_SIZE {n}\n");
     for b in 0..n { for g in 0..n { for r in 0..n {
         let f = |x: usize| x as f64 / (n - 1) as f64;

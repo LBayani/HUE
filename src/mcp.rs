@@ -78,7 +78,7 @@ fn serve(mut s: TcpStream, tools: &Value, h: &Handler) -> std::io::Result<()> {
     }
     // Защита от сайтов в браузере: запросы с чужим Origin (и «null» из песочницы) отклоняются,
     // а Content-Type должен быть application/json — такой запрос браузер не пошлёт без CORS-разрешения.
-    if let Some(o) = &origin { if !origin_ok(o) { return reply(&mut s, "403 Forbidden", "{}") } }
+    if let Some(o) = &origin && !origin_ok(o) { return reply(&mut s, "403 Forbidden", "{}") }
     if !line.starts_with("POST /mcp") { return reply(&mut s, "405 Method Not Allowed", "{}") }
     if !ctype.starts_with("application/json") { return reply(&mut s, "415 Unsupported Media Type", "{}") }
     let body = if chunked { read_chunked(&mut r)? } else { let mut b = vec![0; len.min(1 << 20)]; r.read_exact(&mut b)?; b };

@@ -52,7 +52,7 @@ mod huey {
             let (st, txt) = h.status()?;
             if st != 0 { let mut p = code.to_vec(); p.resize(7, 0); h.cmd(0x0E, &p, 20000)?; }
             let (st, txt2) = h.status()?;
-            if st != 0 { (if crate::i18n::en() { bail!("Could not unlock the Huey (status {st:#x})") } else { bail!("Не удалось разблокировать Huey (статус {st:#x})") }) }
+            if st != 0 { if crate::i18n::en() { bail!("Could not unlock the Huey (status {st:#x})") } else { bail!("Не удалось разблокировать Huey (статус {st:#x})") } }
             h.status = if txt2.is_empty() { txt } else { txt2 };
             h.serial = u32::from_be_bytes(h.regs(0x00, 4)?.try_into().unwrap());
             for i in 0..9 { h.lcd[i / 3][i % 3] = h.reg_f32(0x04 + 4 * i as u8)? }
@@ -63,7 +63,7 @@ mod huey {
             let mut b = [0u8; 9];
             let n = self.dev.read_timeout(&mut b, to)?;
             let s = if n == 9 && b[0] == 0 { &b[1..9] } else { &b[..n] };
-            if s.len() != 8 { (if crate::i18n::en() { bail!("HID: expected 8 bytes, got {n}") } else { bail!("HID: ожидалось 8 байт, получено {n}") }) }
+            if s.len() != 8 { if crate::i18n::en() { bail!("HID: expected 8 bytes, got {n}") } else { bail!("HID: ожидалось 8 байт, получено {n}") } }
             Ok(s.try_into().unwrap())
         }
         fn cmd(&self, c: u8, p: &[u8], to2: i32) -> Result<(u8, [u8; 6])> {
@@ -72,10 +72,10 @@ mod huey {
             self.dev.write(&r)?;
             let mut x = self.read8(2000)?;
             let mut n = 0;
-            while x[0] == 0x90 { n += 1; if n > 5 { (if crate::i18n::en() { bail!("Huey is busy") } else { bail!("Huey занят") }) } x = self.read8(to2)?; }
-            if x[1] != c { (if crate::i18n::en() { bail!("Huey: command {c:#x} echo mismatch") } else { bail!("Huey: эхо команды {c:#x} не совпало") }) }
-            if c != 0 && x[0] == 0xC0 { (if crate::i18n::en() { bail!("Huey is locked") } else { bail!("Huey заблокирован") }) }
-            if c != 0 && x[0] != 0 { (if crate::i18n::en() { bail!("Huey rejected command {c:#x} (status {:#x})", x[0]) } else { bail!("Huey отклонил команду {c:#x} (статус {:#x})", x[0]) }) }
+            while x[0] == 0x90 { n += 1; if n > 5 { if crate::i18n::en() { bail!("Huey is busy") } else { bail!("Huey занят") } } x = self.read8(to2)?; }
+            if x[1] != c { if crate::i18n::en() { bail!("Huey: command {c:#x} echo mismatch") } else { bail!("Huey: эхо команды {c:#x} не совпало") } }
+            if c != 0 && x[0] == 0xC0 { if crate::i18n::en() { bail!("Huey is locked") } else { bail!("Huey заблокирован") } }
+            if c != 0 && x[0] != 0 { if crate::i18n::en() { bail!("Huey rejected command {c:#x} (status {:#x})", x[0]) } else { bail!("Huey отклонил команду {c:#x} (статус {:#x})", x[0]) } }
             Ok((x[0], x[2..8].try_into().unwrap()))
         }
         fn status(&self) -> Result<(u8, String)> {
@@ -84,7 +84,7 @@ mod huey {
         }
         fn reg(&self, a: u8) -> Result<u8> {
             let (_, d) = self.cmd(0x08, &[a], 2000)?;
-            if d[0] != a { (if crate::i18n::en() { bail!("EEPROM: address {a:#x} mismatch") } else { bail!("EEPROM: адрес {a:#x} не совпал") }) }
+            if d[0] != a { if crate::i18n::en() { bail!("EEPROM: address {a:#x} mismatch") } else { bail!("EEPROM: адрес {a:#x} не совпал") } }
             Ok(d[1])
         }
         fn regs(&self, a: u8, n: usize) -> Result<Vec<u8>> { (0..n).map(|i| self.reg(a + i as u8)).collect() }

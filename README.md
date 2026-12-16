@@ -26,7 +26,7 @@ Keywords: monitor calibration, multi-monitor colour matching, colorimeter, Panto
 ICC profile, VCGT, 3D LUT .cube for Nuke / DaVinci Resolve, DDC/CI brightness, ambient light auto-brightness, ASUS ProArt.
 
 ### Features
-- **Wizard in 5 steps plus an auto-brightness screen**, Russian and English UI (switch RU / EN in the top-right corner).
+- **Wizard in 5 steps plus an auto-brightness screen**, Russian and English UI (switch RU / EN in the bottom-left corner).
 - **Pantone Huey over HID**, no drivers; factory EEPROM is read-only (the app never writes to the sensor).
 - **Sensor correction** against the reference (old Huey filters drift) — a 3×3 matrix fitted by weighted least squares.
 - **Web reference**: no calibrated monitor? Open the page on an iPhone, iPad or Mac, lay the sensor on it, and calibrate the sensor against the Apple screen. Or use the **sRGB standard** as the reference.
@@ -38,6 +38,7 @@ ICC profile, VCGT, 3D LUT .cube for Nuke / DaVinci Resolve, DDC/CI brightness, a
 
 ### Build
 Windows 10/11 + Rust (`rustup`, MSVC toolchain). Run `build.bat` (tests + release build), then `run.bat`.
+Data and profiles: the `data\` folder next to `hue.exe`; if it is not writable (e.g. Program Files) — `%APPDATA%\HUE`.
 
 ---
 
@@ -56,7 +57,7 @@ HUE — бесплатная программа для Windows 11, котора�
 клавиатура **Logitech MX Keys** (клавиши яркости F13 / F14), Windows 11.
 
 ### Возможности
-- **Мастер из 5 шагов и экран авто-яркости**, интерфейс на русском и английском (переключатель RU / EN справа сверху).
+- **Мастер из 5 шагов и экран авто-яркости**, интерфейс на русском и английском (переключатель RU / EN слева снизу).
 - **Pantone Huey напрямую по HID**, без драйверов; заводская EEPROM только читается — программа ничего не пишет в датчик.
 - **Поправка датчика** по эталону (фильтры старых Huey «плывут») — матрица 3×3 взвешенным МНК.
 - **Веб-эталон**: нет откалиброванного монитора? Кнопка «📱 Веб-эталон» → откройте адрес или QR-код на iPhone, iPad или Mac, положите датчик на экран — программа откалибрует датчик по экрану Apple. Эталоном для мониторов можно взять **стандарт sRGB**.
@@ -68,11 +69,11 @@ HUE — бесплатная программа для Windows 11, котора�
 
 ### Сборка
 Windows 10/11 + Rust (`rustup`, MSVC). `build.bat` — тесты и сборка, затем `run.bat`.
-Данные и профили: `target\release\data\`.
+Данные и профили: папка `data\` рядом с `hue.exe`; если туда писать нельзя (например, Program Files) — `%APPDATA%\HUE`.
 
 ### Ограничения
 - Цвета вне охвата целевого монитора кривыми не исправить — для Nuke / Resolve используйте 3D LUT.
 - Тёмные патчи Huey измеряет медленно и шумно.
-- Позиция окна патча на мониторах с разным масштабом Windows может смещаться — окно можно перетащить и растянуть.
+- Позиция окна патча на мониторах с разным масштабом Windows может смещаться — окно можно перетащить и растянуть, кнопка «⤢ Вернуть окна на экран» ставит их на место.
 
 Fonts: IBM Plex Sans / IBM Plex Mono — SIL Open Font License (`assets/fonts/OFL-IBM-Plex.txt`).

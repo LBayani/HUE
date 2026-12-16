@@ -60,6 +60,7 @@ pub fn sensor_calibration(meas: &[Meas], prim: [[f64; 2]; 3]) -> Option<SensorFi
         if *wt > 0.0 { sb += b; sa += a; n += 1.0; }
         pp.push((meas[pp.len()].rgb, b, a, *wt));
     }
+    let n = f64::max(n, 1.0);
     Some(SensorFit { m: mat, de_before: sb / n, de_after: sa / n, gamma, per_patch: pp })
 }
 
@@ -133,7 +134,7 @@ pub fn ref_gray(reference: &[Meas], v: f64) -> V3 {
 
 /// Масштаб яркости s ≤ 1: чтобы белый эталона был достижим на целевом.
 pub fn lum_scale(native: &Model, ref_white: V3, shift: &M3) -> f64 {
-    let c = mul(&inv(&native.m).unwrap(), mul(shift, ref_white));
+    let c = mul(&inv_or_id(&native.m), mul(shift, ref_white));
     let mut s: f64 = 1.0;
     for ch in 0..3 { if c[ch] > 0.0 { s = s.min(native.max_c(ch) / c[ch]) } }
     s
@@ -141,7 +142,7 @@ pub fn lum_scale(native: &Model, ref_white: V3, shift: &M3) -> f64 {
 
 /// Новая VCGT: model — измерения цели (с текущей VCGT), s — масштаб, shift — сдвиг белого.
 pub fn compute_vcgt(reference: &[Meas], model: &Model, s: f64, shift: &M3) -> Vcgt {
-    let mi = inv(&model.m).unwrap();
+    let mi = inv_or_id(&model.m);
     let mut out = [[0u16; 256]; 3];
     for i in 0..256 {
         let v = i as f64 / 255.0;
@@ -189,11 +190,11 @@ pub fn verify_shift(reference: &[Meas], target: &[Meas], s: f64, shift: &M3) -> 
     let tw = target.iter().find(|m| m.rgb == [255; 3]).map(|m| m.xyz).unwrap_or(rw);
     Verdict {
         mean: ds.iter().sum::<f64>() / n,
-        p95: ds.get(((ds.len() as f64) * 0.95) as usize).or(ds.last()).copied().unwrap_or(0.0),
+        p95: ds.get((ds.len().saturating_sub(1) as f64 * 0.95).round() as usize).copied().unwrap_or(0.0),
         max: ds.last().copied().unwrap_or(0.0),
         gray_mean: if gr.is_empty() { 0.0 } else { gr.iter().sum::<f64>() / gr.len() as f64 },
         white_de: de_xyz(rw, tw, rw),
-        lum_ratio: tw[1] / rw[1],
+        lum_ratio: tw[1] / rw[1].max(1e-9),
         rows,
     }
 }
@@ -334,7 +335,7 @@ pub fn gamut_matrix(reference: &Model, target: &Model, s: f64) -> Option<M3> {
 /// Матрица для тега MHC2 (XYZ→XYZ): M = S · A · S⁻¹, S = sRGB→XYZ. Windows применяет S⁻¹·M·S к линейному sRGB.
 pub fn mhc2_matrix(a: &M3) -> M3 {
     let s = rgb_to_xyz_matrix(SRGB, D65_XY);
-    mm(&mm(&s, a), &inv(&s).unwrap())
+    mm(&mm(&s, a), &inv_or_id(&s))
 }
 pub fn transpose(m: &M3) -> M3 { [0, 1, 2].map(|i| [0, 1, 2].map(|j| m[j][i])) }
 fn srgb_dec(v: f64) -> f64 { if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) } }
@@ -343,6 +344,6 @@ fn srgb_enc(v: f64) -> f64 { let v = v.clamp(0.0, 1.0); if v <= 0.0031308 { v * 
 pub fn apply_mhc2(m: &M3, rgb: [u8; 3]) -> [u8; 3] {
     let s = rgb_to_xyz_matrix(SRGB, D65_XY);
     let lin = rgb.map(|c| srgb_dec(c as f64 / 255.0));
-    let o = mul(&inv(&s).unwrap(), mul(m, mul(&s, lin)));
+    let o = mul(&inv_or_id(&s), mul(m, mul(&s, lin)));
     o.map(|v| (srgb_enc(v) * 255.0).round() as u8)
 }

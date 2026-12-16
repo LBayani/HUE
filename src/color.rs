@@ -20,6 +20,8 @@ pub fn det(m: &M3) -> f64 {
     m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
         + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
 }
+/// Обратная матрица или единичная, если матрица вырождена (датчик соскользнул, NaN) — без паники.
+pub fn inv_or_id(m: &M3) -> M3 { inv(m).unwrap_or([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]) }
 pub fn inv(m: &M3) -> Option<M3> {
     let d = det(m);
     if d.abs() < 1e-15 { return None; }
@@ -43,7 +45,7 @@ pub fn rgb_to_xyz_matrix(prim: [[f64; 2]; 3], white: [f64; 2]) -> M3 {
         let c: Vec<V3> = prim.iter().map(|&xy| xy_to_xyz(xy, 1.0)).collect();
         [[c[0][0], c[1][0], c[2][0]], [c[0][1], c[1][1], c[2][1]], [c[0][2], c[1][2], c[2][2]]]
     };
-    let s = mul(&inv(&p).unwrap(), xy_to_xyz(white, 1.0));
+    let s = mul(&inv_or_id(&p), xy_to_xyz(white, 1.0));
     [0, 1, 2].map(|i| [p[i][0] * s[0], p[i][1] * s[1], p[i][2] * s[2]])
 }
 /// Матрица по измеренным XYZ основных цветов (столбцы).
@@ -54,7 +56,8 @@ fn f_lab(t: f64) -> f64 {
     if t > 216.0 / 24389.0 { t.cbrt() } else { (24389.0 / 27.0 * t + 16.0) / 116.0 }
 }
 pub fn xyz_to_lab(v: V3, wp: V3) -> V3 {
-    let (fx, fy, fz) = (f_lab(v[0] / wp[0]), f_lab(v[1] / wp[1]), f_lab(v[2] / wp[2]));
+    let d = |i: usize| if wp[i].abs() < 1e-12 { 1e-12 } else { wp[i] };
+    let (fx, fy, fz) = (f_lab(v[0] / d(0)), f_lab(v[1] / d(1)), f_lab(v[2] / d(2)));
     [116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz)]
 }
 /// CIEDE2000 (Sharma 2005).
@@ -104,7 +107,9 @@ pub fn bradford(src: V3, dst: V3) -> M3 {
 }
 /// Коррелированная цветовая температура (McCamy).
 pub fn cct(xy: [f64; 2]) -> f64 {
-    let n = (xy[0] - 0.3320) / (0.1858 - xy[1]);
+    let den = 0.1858 - xy[1];
+    if den.abs() < 1e-9 { return f64::NAN }
+    let n = (xy[0] - 0.3320) / den;
     449.0 * n.powi(3) + 3525.0 * n.powi(2) + 6823.3 * n + 5520.33
 }
 /// Эффективная гамма по серой шкале: среднее log(Y/Yw)/log(v) для v∈[0.1,0.9].
