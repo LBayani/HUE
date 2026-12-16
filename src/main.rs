@@ -71,6 +71,9 @@ impl Store {
     fn prim(&self) -> [[f64; 2]; 3] { if self.primaries == "P3" { P3 } else { SRGB } }
 }
 
+/// Идёт фоновое задание (замер): демон авто-яркости в это время подсветку не меняет.
+static JOB_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Общее состояние UI ↔ рабочий поток.
 #[derive(Default)]
 struct Sh { mres: serde_json::Value, drawn: Option<(usize, [u8; 3])>, seen: Option<([u8; 3], V3, Option<V3>, f64)>, wait_go: bool, go: bool, paused: bool, rows: Vec<([u8; 3], f64, V3)>, patches: Vec<(usize, [u8; 3])>, status: String, progress: f32, log: Vec<String>, busy: bool, stop: bool, live: Option<V3> }
@@ -193,6 +196,12 @@ fn do_sensor_cal(c: &mut Ctx, st: &Arc<Mutex<Store>>, ri: usize, rid: &str) -> R
     let m = c.run_x(ri, &patchset("sensorcal"), &I3, hue::i18n::tr("Проверяю датчик", "Checking the sensor"),
         &|rgb, done| done.iter().find(|x| x.rgb == [255; 3]).map(|w| truth_xyz(rgb, prim, 2.16, w.raw[1])))?;
     let f = sensor_calibration(&m, prim).ok_or(if hue::i18n::en() { anyhow!("not enough patches") } else { anyhow!("не хватает патчей") })?;
+    // защита от испорченной поправки: экран эталона в sRGB даёт гамму ~2.2 и остаток ΔE в пределах нескольких единиц.
+    // Если нет — датчик лежал мимо окна, яркость менялась во время замера или эталон не в sRGB: такую поправку не сохраняем.
+    if !(1.6..=2.9).contains(&f.gamma) || f.de_after > 4.0 || !f.m.iter().flatten().all(|x| x.is_finite()) {
+        return Err(if hue::i18n::en() { anyhow!("The sensor check does not look right (grey gamma {:.2}, residual ΔE {:.1}). Make sure the sensor lies flat on the patch window, the reference is in sRGB mode and auto-brightness is off, then repeat. The previous sensor correction is kept.", f.gamma, f.de_after) }
+            else { anyhow!("Проверка датчика выглядит неправдоподобно (гамма серых {:.2}, остаток ΔE {:.1}). Проверьте, что датчик плотно лежит на окне с цветом, эталон в режиме sRGB, авто-яркость выключена, и повторите. Прежняя поправка датчика сохранена.", f.gamma, f.de_after) });
+    }
     let mut s = st.lock().unwrap();
     s.sensor = Some(SensorCorr { per_patch: f.per_patch.clone(), m: f.m, date: now(), ref_id: rid.into(), de_before: f.de_before, de_after: f.de_after, gamma: f.gamma, mode: s.primaries.clone() });
     let mut w = String::new();
@@ -398,6 +407,7 @@ impl App {
     }
     fn job(&self, ui: &egui::Context, name: &'static str, f: impl FnOnce(&mut Ctx, &Arc<Mutex<Store>>) -> Result<String> + Send + 'static) {
         let Some(sensor) = self.sensor.lock().unwrap().take() else { self.sh.lock().unwrap().log(hue::i18n::tr("Датчик не подключён", "Sensor not connected")); return };
+        JOB_BUSY.store(true, std::sync::atomic::Ordering::SeqCst);
         { let mut s = self.sh.lock().unwrap(); s.busy = true; s.stop = false; s.go = false; s.paused = false; s.rows.clear(); s.log(format!("{name}…")); }
         let (sh, slot, store) = (self.sh.clone(), self.sensor.clone(), self.store.clone());
         let mut sensor = sensor;
@@ -425,13 +435,16 @@ impl App {
             *slot.lock().unwrap() = Some(c.sensor);
             let mut s = sh.lock().unwrap();
             s.busy = false;
+            JOB_BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
             match r { Ok(m) => s.log(format!("✔ {name}. {m}")), Err(e) => s.log(format!("✖ {name}: {e}")) }
             c.ui.request_repaint();
         });
     }
-    fn start_reference(&self, ui: &egui::Context) {
+    fn start_reference(&self, ui: &egui::Context) { self.start_reference_x(ui, false) }
+    /// force — заново проверить датчик, даже если поправка свежая. Испорченная поправка (большой остаток) переснимается всегда.
+    fn start_reference_x(&self, ui: &egui::Context, force: bool) {
         let (ri, rid) = (self.refi, self.mons[self.refi].id.clone());
-        let need_cal = self.store.lock().unwrap().sensor.as_ref().map(|s| days(s.date) > 30.0).unwrap_or(true);
+        let need_cal = force || self.store.lock().unwrap().sensor.as_ref().map(|s| days(s.date) > 30.0 || s.de_after > 4.0 || !(1.6..=2.9).contains(&s.gamma)).unwrap_or(true);
         self.job(ui, hue::i18n::tr("Эталон готов", "Reference ready"), move |c, st| {
             let a = if need_cal { do_sensor_cal(c, st, ri, &rid)? } else { String::new() };
             let b = do_reference(c, st, ri, &rid)?;
@@ -1134,6 +1147,8 @@ fn set_backlight(rig: &Option<Arc<Mutex<Rig>>>, i: usize, dev: &str, v: u32) -> 
 /// Один шаг демона: освещённость → цель → DDC каждому монитору.
 fn bright_tick(store: &Arc<Mutex<Store>>, bs: &Arc<Mutex<BState>>, slot: &Arc<Mutex<Option<Box<dyn Sensor>>>>, mons: &[Mon], rig: &Option<Arc<Mutex<Rig>>>) {
     let b = store.lock().unwrap().bright.clone();
+    // идёт замер (датчик забрало задание) — подсветку не трогаем, иначе испортим калибровку
+    if JOB_BUSY.load(std::sync::atomic::Ordering::SeqCst) { return }
     if b.auto {
         // датчик берём только если он свободен (не идёт калибровка цвета)
         let lux = slot.try_lock().ok().and_then(|mut g| g.as_mut().and_then(|s| s.ambient_lux().ok().flatten()));
@@ -1659,7 +1674,7 @@ fn mcp_tools() -> serde_json::Value {
     serde_json::json!([
         t("get_status", "Monitors (index, which is the reference, match result ΔE, gamut gap, manual corrections, gamut matching on/off), sensor state, current job, progress, whether HUE waits for the user to press Start, last log lines.", serde_json::json!({}), &[]),
         t("get_measurements", "Measured data for a monitor: reference XYZ per patch, final XYZ of the matched monitor, verification rows (rgb, expected XYZ, measured XYZ, ΔE2000).", serde_json::json!({"monitor": mon}), &["monitor"]),
-        t("start_reference", "Background job: (re)calibrate the sensor if older than 30 days and measure the reference monitor. The user must hang the sensor on the reference monitor.", serde_json::json!({"monitor": {"type": "integer", "description": "Reference monitor index (optional)"}}), &[]),
+        t("start_reference", "Background job: (re)calibrate the sensor (if older than 30 days, implausible, or recalibrate_sensor=true) and measure the reference monitor. The user must hang the sensor on the reference monitor. Auto-brightness pauses during jobs.", serde_json::json!({"monitor": {"type": "integer", "description": "Reference monitor index (optional)"}, "recalibrate_sensor": {"type": "boolean", "description": "Force a new sensor correction against the reference"}}), &[]),
         t("start_match", "Background job: match a monitor to the reference, then verify it. For a wider-gamut monitor HUE also builds a Windows 11 MHC2 gamut matrix automatically.", serde_json::json!({"monitor": mon, "precise": {"type": "boolean", "description": "Slower, more patches and passes"}}), &["monitor"]),
         t("verify", "Background job: measure the verification set on a matched monitor and grade it.", serde_json::json!({"monitor": mon}), &["monitor"]),
         t("measure_color", "Show one colour on a monitor and measure it with the sensor (the sensor must already hang on that monitor). Returns XYZ, xyY, the colour expected from the reference and ΔE2000. Poll get_status: result appears in last_measurement.", serde_json::json!({"monitor": mon, "rgb": {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 255}, "minItems": 3, "maxItems": 3}}), &["monitor", "rgb"]),
@@ -1692,7 +1707,7 @@ impl App {
             let i = a["monitor"].as_u64().unwrap_or(0) as usize;
             if i >= self.mons.len() { continue }
             match c.as_str() {
-                "start_reference" => { if a["monitor"].is_u64() { self.refi = i; self.targets = (0..self.mons.len()).map(|k| k != i).collect() } self.step = 1; self.start_reference(ctx) }
+                "start_reference" => { if a["monitor"].is_u64() { self.refi = i; self.targets = (0..self.mons.len()).map(|k| k != i).collect() } self.step = 1; self.start_reference_x(ctx, a["recalibrate_sensor"].as_bool().unwrap_or(false)) }
                 "start_match" => { self.cur = i; self.step = 2; if let Some(p) = a["precise"].as_bool() { self.store.lock().unwrap().precise_match = p } self.start_match(ctx, i) }
                 "verify" => { let tm = self.mons[i].clone(); self.job(ctx, tr("Проверка", "Check"), move |c, st| do_verify(c, st, i, &tm)) }
                 "measure_color" => {
@@ -1752,7 +1767,7 @@ fn mcp_call(name: &str, a: &serde_json::Value, st: &Arc<Mutex<Store>>, sh: &Arc<
                 "profile": t.map(|t| if t.gamut_on { t.gamut_icc.clone() } else { t.icc.clone() }) }) }).collect();
             let n = h.log.len();
             Ok(json!({"monitors": ms, "reference_measured": !s.reference.is_empty(),
-                "sensor_correction": s.sensor.as_ref().map(|c| json!({"age_days": days(c.date), "de_before": c.de_before, "de_after": c.de_after, "mode": c.mode})),
+                "sensor_correction": s.sensor.as_ref().map(|c| json!({"age_days": days(c.date), "de_before": c.de_before, "de_after": c.de_after, "grey_gamma": c.gamma, "mode": c.mode, "plausible": c.de_after <= 4.0 && (1.6..=2.9).contains(&c.gamma)})),
                 "busy": h.busy, "waiting_for_start": h.wait_go, "paused": h.paused, "status": h.status, "progress": h.progress,
                 "ambient_lux": bl.0, "brightness_target_nits": bl.1, "last_measurement": h.mres, "log": h.log[n.saturating_sub(15)..]}))
         }
