@@ -81,7 +81,7 @@ pub fn get_ramp(dev: &str) -> Result<Vcgt> {
 }
 pub fn set_ramp(dev: &str, r: &Vcgt) -> Result<()> {
     with_dc(dev, |dc| { if unsafe { SetDeviceGammaRamp(dc, r.as_ptr() as *const _) } == 0 {
-        if crate::i18n::en() { bail!("SetDeviceGammaRamp rejected by Windows (correction too strong, or HDR/ACM is on)") } else { bail!("SetDeviceGammaRamp отклонён Windows (слишком сильная коррекция или HDR/ACM включены)") } } Ok(()) })
+        if crate::i18n::en() { bail!("Windows rejected the curves (correction too strong, or HDR is on). Fix: “Profiles” → “Lift the Windows limit”, or “White balance (DDC)” on the “Match” step") } else { bail!("Windows отклонила кривые (слишком сильная коррекция или включён HDR). Решение: «Профили» → «Снять ограничение Windows» или «Баланс белого (DDC)» на шаге «Подгонка»") } } Ok(()) })
 }
 /// Устанавливает ICC в систему и назначает его монитору профилем по умолчанию (текущий пользователь).
 pub fn install_icc(path: &std::path::Path, device_id: &str) -> Result<()> {
@@ -135,4 +135,22 @@ pub fn attach_console() {
         SetStdHandle(STD_INPUT_HANDLE, open("CONIN$"));
         SetStdHandle(STD_OUTPUT_HANDLE, open("CONOUT$"));
     }
+}
+
+const ICM_KEY: &str = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ICM";
+/// Текущее значение GdiIcmGammaRange (None — не задано: Windows пропускает только умеренную коррекцию).
+pub fn gamma_range() -> Option<u32> {
+    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD};
+    let (k, v) = (w(ICM_KEY), w("GdiIcmGammaRange"));
+    let (mut data, mut size) = (0u32, 4u32);
+    let r = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, k.as_ptr(), v.as_ptr(), RRF_RT_REG_DWORD, null_mut(), &mut data as *mut u32 as *mut _, &mut size) };
+    if r == 0 { Some(data) } else { None }
+}
+/// Снять ограничение: GdiIcmGammaRange = 256. Запрашивает права администратора (окно UAC).
+pub fn unlock_gamma_range() -> Result<()> {
+    use std::os::windows::process::CommandExt;
+    let cmd = format!("Start-Process reg.exe -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList 'add \"HKLM\\{ICM_KEY}\" /v GdiIcmGammaRange /t REG_DWORD /d 256 /f'");
+    let st = std::process::Command::new("powershell").args(["-NoProfile", "-Command", &cmd]).creation_flags(0x0800_0000).status()?;
+    if !st.success() { if crate::i18n::en() { bail!("cancelled or not allowed") } else { bail!("отменено или нет прав") } }
+    Ok(())
 }

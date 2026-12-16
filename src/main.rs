@@ -45,12 +45,12 @@ fn data_dir() -> PathBuf {
 #[derive(Serialize, Deserialize, Clone, Default)]
 struct SensorCorr { #[serde(default)] per_patch: Vec<([u8; 3], f64, f64, f64)>, m: M3, date: u64, ref_id: String, de_before: f64, de_after: f64, gamma: f64, mode: String }
 #[derive(Serialize, Deserialize, Clone, Default)]
-struct Target { #[serde(default)] narrow: f64, #[serde(default)] gamut_m: Option<M3>, #[serde(default)] gamut_icc: String, #[serde(default)] gamut_on: bool, #[serde(default)] manual: Manual, #[serde(default)] gap: f64, #[serde(default)] final_meas: Vec<Meas>, vcgt: Vec<Vec<u16>>, backup: Vec<Vec<u16>>, scale: f64, ramp_meas: Vec<Meas>, ramp_vcgt: Vec<Vec<u16>>, warm: f64, tint: f64, verdict: Option<Verdict>, icc: String, date: u64 }
+struct Target { #[serde(default = "yes")] enabled: bool, #[serde(default)] narrow: f64, #[serde(default)] gamut_m: Option<M3>, #[serde(default)] gamut_icc: String, #[serde(default)] gamut_on: bool, #[serde(default)] manual: Manual, #[serde(default)] gap: f64, #[serde(default)] final_meas: Vec<Meas>, vcgt: Vec<Vec<u16>>, backup: Vec<Vec<u16>>, scale: f64, ramp_meas: Vec<Meas>, ramp_vcgt: Vec<Vec<u16>>, warm: f64, tint: f64, verdict: Option<Verdict>, icc: String, date: u64 }
 #[derive(Serialize, Deserialize, Clone)]
-struct Store { #[serde(default)] cfg_ver: u32, #[serde(default = "yes")] mcp: bool, #[serde(default)] precise_match: bool, #[serde(default)] winphys: HashMap<String, [i32; 4]>, #[serde(default)] lang: Option<String>, #[serde(default)] synth_ref: bool, #[serde(default)] synth_nits: f64, #[serde(default)] winpos: HashMap<String, [f32; 2]>, #[serde(default)] bright: Bright, #[serde(default)] precise: bool, #[serde(default)] win: HashMap<String, [f32; 2]>, sensor: Option<SensorCorr>, reference: Vec<Meas>, ref_id: String, ref_date: u64, passport: String, targets: HashMap<String, Target>, patch_mm: f64, delay_ms: u64, primaries: String, iters: usize }
+struct Store { #[serde(default = "yes")] loader: bool, #[serde(default)] cfg_ver: u32, #[serde(default = "yes")] mcp: bool, #[serde(default)] precise_match: bool, #[serde(default)] winphys: HashMap<String, [i32; 4]>, #[serde(default)] lang: Option<String>, #[serde(default)] synth_ref: bool, #[serde(default)] synth_nits: f64, #[serde(default)] winpos: HashMap<String, [f32; 2]>, #[serde(default)] bright: Bright, #[serde(default)] precise: bool, #[serde(default)] win: HashMap<String, [f32; 2]>, sensor: Option<SensorCorr>, reference: Vec<Meas>, ref_id: String, ref_date: u64, passport: String, targets: HashMap<String, Target>, patch_mm: f64, delay_ms: u64, primaries: String, iters: usize }
 fn yes() -> bool { true }
 impl Default for Store {
-    fn default() -> Self { Store { cfg_ver: 2, mcp: true, precise_match: false, winphys: HashMap::new(), lang: None, synth_ref: false, synth_nits: 120.0, winpos: HashMap::new(), bright: Bright::default(), precise: false, win: HashMap::new(), sensor: None, reference: vec![], ref_id: String::new(), ref_date: 0, targets: HashMap::new(), patch_mm: 140.0, delay_ms: 150, primaries: "sRGB".into(), iters: 3,
+    fn default() -> Self { Store { loader: true, cfg_ver: 2, mcp: true, precise_match: false, winphys: HashMap::new(), lang: None, synth_ref: false, synth_nits: 120.0, winpos: HashMap::new(), bright: Bright::default(), precise: false, win: HashMap::new(), sensor: None, reference: vec![], ref_id: String::new(), ref_date: 0, targets: HashMap::new(), patch_mm: 140.0, delay_ms: 150, primaries: "sRGB".into(), iters: 3,
         passport: hue::i18n::tr("PA279CRV: Preset sRGB, яркость 50, контраст 80, 6500K, Gamma 2.2, вход Full, Gain не трогать", "PA279CRV: Preset sRGB, brightness 50, contrast 80, 6500K, Gamma 2.2, input Full, do not touch Gain").into() } }
 }
 impl Store {
@@ -95,7 +95,7 @@ impl Ramps {
     }
 }
 
-struct Ctx { web: Option<Arc<Mutex<hue::web::WebState>>>, total: usize, done: usize, armed: bool, sh: Arc<Mutex<Sh>>, sensor: Box<dyn Sensor>, ramps: Ramps, rig: Option<Arc<Mutex<Rig>>>, ui: egui::Context, delay: u64, undo_ddc: Vec<(usize, String, u32)>, opened: std::cell::Cell<Option<(usize, Instant)>> }
+struct Ctx { web: Option<Arc<Mutex<hue::web::WebState>>>, total: usize, done: usize, armed: bool, sh: Arc<Mutex<Sh>>, sensor: Box<dyn Sensor>, ramps: Ramps, rig: Option<Arc<Mutex<Rig>>>, ui: egui::Context, delay: u64, undo_ddc: Vec<(usize, String, u8, u32)>, opened: std::cell::Cell<Option<(usize, Instant)>> }
 impl Ctx {
     fn show(&self, items: Vec<(usize, [u8; 3])>) {
         // окно на этом мониторе только что появилось — ему нужно время встать на место (под датчик)
@@ -287,7 +287,7 @@ fn do_match(c: &mut Ctx, st: &Arc<Mutex<Store>>, ti: usize, tm: &Mon, rname: &st
     let mut s = st.lock().unwrap();
     let t = s.targets.entry(tm.id.clone()).or_default();
     *t = Target { manual: man.clone(), gap, final_meas: fin.clone(), vcgt: v2vec(&v), backup: if t.backup.is_empty() { v2vec(&backup) } else { t.backup.clone() }, scale: sc,
-        ramp_meas: last.0, ramp_vcgt: v2vec(&last.1), warm, tint, verdict: None, icc: icc.to_string_lossy().into(), date: now(), gamut_on: use_gamut, gamut_icc: gamut_icc.clone(), gamut_m, narrow };
+        ramp_meas: last.0, ramp_vcgt: v2vec(&last.1), warm, tint, verdict: None, icc: icc.to_string_lossy().into(), date: now(), gamut_on: use_gamut, gamut_icc: gamut_icc.clone(), gamut_m, narrow, enabled: true };
     drop(s);
     #[cfg(windows)]
     if c.rig.is_none() { let prof = if use_gamut { PathBuf::from(&gamut_icc) } else { icc.clone() }; if let Err(e) = hue::win::install_icc(&prof, &tm.device_id) { c.sh.lock().unwrap().log(if hue::i18n::en() { format!("Windows profile not assigned: {e}") } else { format!("Профиль Windows не назначен: {e}") }) } }
@@ -301,6 +301,86 @@ fn do_match(c: &mut Ctx, st: &Arc<Mutex<Store>>, ti: usize, tm: &Mon, rname: &st
     }
     Ok(if cut > 0.15 { hue::i18n::tr("Совет: убавьте яркость или цвет кнопками монитора и повторите — так будет плавнее.", "Tip: lower brightness or colour with the monitor buttons and repeat — the result will be smoother.").into() } else { String::new() })
 }
+/// Баланс белого «кнопками монитора» через DDC/CI: усиление R/G/B и подсветка подбираются так, чтобы белый монитора
+/// без всяких кривых совпал с белым эталона. Тогда кривым видеокарты почти нечего исправлять: больше уровней, Windows их не отклоняет.
+fn do_hw_balance(c: &mut Ctx, st: &Arc<Mutex<Store>>, ti: usize, tm: &Mon) -> Result<String> {
+    let (corr, reference) = { let s = st.lock().unwrap(); (s.corr(), s.reference.clone()) };
+    let rw = reference.iter().find(|m| m.rgb == [255; 3]).map(|m| m.xyz).ok_or_else(|| anyhow!("{}", tr("Сначала измерьте эталон (шаг «Эталон»).", "Measure the reference first (“Reference” step).")))?;
+    let txy = xyz_to_xy(rw);
+    let t1 = xy_to_xyz(txy, 1.0);
+    let rig = c.rig.clone();
+    let codes = [0x16u8, 0x18, 0x1A];
+    let no_rgb = || anyhow!("{}", tr("Монитор не даёт менять R/G/B по DDC/CI. В его меню включите DDC/CI и цветовой режим «Пользовательский» (User), затем повторите.", "The monitor does not allow R/G/B changes over DDC/CI. In its menu turn on DDC/CI and the “User” colour mode, then try again."));
+    let (mut g, mut gmax) = ([0i32; 3], [100i32; 3]);
+    for (k, code) in codes.iter().enumerate() {
+        let (v, m) = vcp_get(&rig, ti, &tm.dev, *code).map_err(|_| no_rgb())?;
+        g[k] = v as i32; gmax[k] = m.max(1) as i32;
+        c.undo_ddc.push((ti, tm.dev.clone(), *code, v));
+    }
+    let (b0, _) = vcp_get(&rig, ti, &tm.dev, 0x10).unwrap_or((50, 100));
+    c.undo_ddc.push((ti, tm.dev.clone(), 0x10, b0));
+    c.ramps.set(ti, &vcgt_identity())?; // меряем «голый» монитор, без кривых видеокарты
+    c.total = 24;
+    let settle = || std::thread::sleep(Duration::from_millis(if rig.is_some() { 10 } else { 1200 }));
+    let lab = tr("Баланс белого: меряю белый", "White balance: measuring white");
+    fn white(c: &mut Ctx, ti: usize, corr: &M3, lab: &str) -> Result<V3> { Ok(c.run(ti, &[[255; 3]], corr, lab)?[0].xyz) }
+    let w_start = white(c, ti, &corr, lab)?;
+    // слушается ли монитор команд яркости (в режиме sRGB многие AOC её блокируют)
+    let bt = if b0 > 30 { b0 - 20 } else { b0 + 20 };
+    vcp_set(&rig, ti, &tm.dev, 0x10, bt)?; settle();
+    let w_b = white(c, ti, &corr, lab)?;
+    vcp_set(&rig, ti, &tm.dev, 0x10, b0)?; settle();
+    let bright_ok = (w_b[1] - w_start[1]).abs() / w_start[1].max(1e-6) > 0.03;
+    // итерации: чувствительность белого к каждому каналу → решение «уменьшать только лишние каналы»
+    let mut w = white(c, ti, &corr, lab)?;
+    for _ in 0..3 {
+        let xy = xyz_to_xy(w);
+        if (xy[0] - txy[0]).hypot(xy[1] - txy[1]) < 0.0015 { break }
+        let mut j = [[0.0f64; 3]; 3];
+        for k in 0..3 {
+            let d = if g[k] > 15 { -10 } else { 10 };
+            vcp_set(&rig, ti, &tm.dev, codes[k], (g[k] + d) as u32)?; settle();
+            let wk = white(c, ti, &corr, lab)?;
+            vcp_set(&rig, ti, &tm.dev, codes[k], g[k] as u32)?;
+            for r in 0..3 { j[r][k] = (wk[r] - w[r]) / d as f64 }
+        }
+        settle();
+        if (0..3).any(|k| (0..3).map(|r| j[r][k].abs()).sum::<f64>() < 1e-3 * w[1].max(1.0)) { return Err(no_rgb()) }
+        // W + J·d = s·T: фиксируем один канал (d=0), два других и s ищем; берём вариант, где каналы только убавляются и белый ярче
+        let mut best: Option<([f64; 3], f64)> = None;
+        for f in 0..3 {
+            let (a, b) = ((f + 1) % 3, (f + 2) % 3);
+            let m: M3 = [[j[0][a], j[0][b], -t1[0]], [j[1][a], j[1][b], -t1[1]], [j[2][a], j[2][b], -t1[2]]];
+            let Some(mi) = inv(&m) else { continue };
+            let x = mul(&mi, [-w[0], -w[1], -w[2]]);
+            let mut d = [0.0; 3]; d[a] = x[0]; d[b] = x[1];
+            let ok = (0..3).all(|k| { let n = g[k] as f64 + d[k]; n >= 5.0 && n <= gmax[k] as f64 + 0.5 }) && x[2] > 0.0;
+            if ok && best.map(|(_, s)| x[2] > s).unwrap_or(true) { best = Some((d, x[2])) }
+        }
+        let Some((d, _)) = best else { break };
+        for k in 0..3 { g[k] = (g[k] as f64 + d[k]).round().clamp(5.0, gmax[k] as f64) as i32; vcp_set(&rig, ti, &tm.dev, codes[k], g[k] as u32)?; }
+        settle();
+        w = white(c, ti, &corr, lab)?;
+    }
+    // яркость белого — как у эталона, подсветкой
+    let mut bl = b0;
+    let bnote: String = if bright_ok {
+        let (v, y) = hue::bright::search_backlight(rw[1], |v| { vcp_set(&rig, ti, &tm.dev, 0x10, v)?; settle(); Ok(white(c, ti, &corr, lab)?[1]) })?;
+        vcp_set(&rig, ti, &tm.dev, 0x10, v)?; bl = v;
+        settle();
+        w = white(c, ti, &corr, lab)?;
+        if hue::i18n::en() { format!(" Backlight {v} → {y:.0} cd/m² (reference {:.0}).", rw[1]) } else { format!(" Подсветка {v} → {y:.0} кд/м² (эталон {:.0}).", rw[1]) }
+    } else {
+        tr(" Монитор не меняет яркость по DDC (часто так в режиме sRGB) — яркость не подгонялась.", " The monitor ignores brightness over DDC (often in sRGB mode) — brightness was not matched.").into()
+    };
+    { let mut s = st.lock().unwrap(); s.bright.mons.entry(tm.id.clone()).or_default().last = Some(bl); s.save(); }
+    c.undo_ddc.clear(); // успех: новые настройки монитора оставляем
+    let (a, b) = (xyz_to_xy(w_start), xyz_to_xy(w));
+    let de = de_xyz(rw.map(|x| x * w[1] / rw[1]), w, rw.map(|x| x * w[1] / rw[1]));
+    Ok(if hue::i18n::en() { format!("White without curves: x {:.4} y {:.4} → x {:.4} y {:.4} (reference x {:.4} y {:.4}, ΔE {de:.1}). R/G/B gains {} / {} / {}.{bnote} Now press “Match” for this monitor.", a[0], a[1], b[0], b[1], txy[0], txy[1], g[0], g[1], g[2]) }
+        else { format!("Белый без кривых: x {:.4} y {:.4} → x {:.4} y {:.4} (эталон x {:.4} y {:.4}, ΔE {de:.1}). Усиление R/G/B {} / {} / {}.{bnote} Теперь нажмите «Подогнать» для этого монитора.", a[0], a[1], b[0], b[1], txy[0], txy[1], g[0], g[1], g[2]) })
+}
+
 /// Проверка, что Windows действительно применила профиль с матрицей MHC2: белый при нейтральных кривых видеокарты
 /// должен совпасть с белым после подгонки. Если нет (драйвер не поддерживает, выключено управление цветом) —
 /// возвращаемся к обычному профилю и кривым видеокарты, чтобы монитор не остался без коррекции.
@@ -350,6 +430,8 @@ struct App {
     bs: Arc<Mutex<BState>>, running: Arc<std::sync::atomic::AtomicUsize>, #[cfg_attr(not(windows), allow(dead_code))] hk_tid: u32,
     /// актуальные мониторы и виртуальный стенд — для фоновых потоков (демон, MCP)
     env: Arc<Mutex<(Vec<Mon>, Option<Arc<Mutex<Rig>>>)>>,
+    /// сколько раз загрузчик возвращал сбитые кривые; время последнего раза
+    loader_fixes: Arc<Mutex<(usize, Option<Instant>)>>,
     /// Геометрия окон патчей, зафиксированная при открытии: [x, y, w, h] — чтобы не дёргать окно каждый кадр.
     vp: HashMap<usize, [f32; 4]>,
     /// Окна патчей, уже поставленные на свой монитор; recenter — вернуть все окна в центр.
@@ -372,10 +454,11 @@ impl App {
         let n = mons.len();
         let mut a = App { store: Arc::new(Mutex::new(store)), sh: Default::default(), targets: (0..n).map(|i| i != refi).collect(), mons, refi, cur: 0, step: 0,
             kind: if cfg!(windows) { SensorKind::Huey } else { SensorKind::Mock }, sensor: Default::default(), sensor_name: String::new(), sensor_ok: false, rig: None,
-            started: Instant::now(), identify: None, visual: false, web: None, web_open: false, bs: Default::default(), running: Default::default(), hk_tid: 0, env: Default::default(), vp: HashMap::new(), placed: Default::default(), recenter: false, pattern: [255; 3], lut_preview: false, persist_at: HashMap::new(), autosave: (None, String::new()), mcp: None, mcpq: Default::default(), mcp_open: false, #[cfg(windows)] tray: false, frame: 0, hide_pending: false };
+            started: Instant::now(), identify: None, visual: false, web: None, web_open: false, bs: Default::default(), running: Default::default(), hk_tid: 0, env: Default::default(), loader_fixes: Default::default(), vp: HashMap::new(), placed: Default::default(), recenter: false, pattern: [255; 3], lut_preview: false, persist_at: HashMap::new(), autosave: (None, String::new()), mcp: None, mcpq: Default::default(), mcp_open: false, #[cfg(windows)] tray: false, frame: 0, hide_pending: false };
         a.cur = (0..n).find(|&i| a.targets[i]).unwrap_or(0);
         a.connect();
         *a.env.lock().unwrap() = (a.mons.clone(), a.rig.clone());
+        a.start_loader();
         for (i, m) in a.mons.iter().enumerate() { a.store.lock().unwrap().bright.mons.entry(m.id.clone()).or_insert(MonBright { managed: i != a.refi, ..Default::default() }); }
         if std::env::args().any(|x| x == "--daemon") { a.store.lock().unwrap().bright.enabled = true; a.step = 5; }
         if a.store.lock().unwrap().bright.enabled { a.start_daemon(); }
@@ -408,7 +491,7 @@ impl App {
     fn connect(&mut self) {
         let r: Result<Box<dyn Sensor>> = match self.kind {
             SensorKind::Mock => {
-                let rig = Arc::new(Mutex::new(Rig { level: vec![1.0; self.mons.len()], displays: (0..self.mons.len()).map(|i| if i == self.refi { VDisplay::reference() } else { VDisplay::sample(i) }).collect(), shown: None, vcgt: vec![vcgt_identity(); self.mons.len()] }));
+                let rig = Arc::new(Mutex::new(Rig { level: vec![1.0; self.mons.len()], displays: (0..self.mons.len()).map(|i| if i == self.refi { VDisplay::reference() } else { VDisplay::sample(i) }).collect(), shown: None, vcgt: vec![vcgt_identity(); self.mons.len()], gains: vec![[1.0; 3]; self.mons.len()] }));
                 self.rig = Some(rig.clone());
                 let mut s = VSensor::aged(); s.noise = 0.002;
                 Ok(Box::new(Mock { rig, s }))
@@ -451,7 +534,7 @@ impl App {
             if r.is_err() {
                 // отмена или ошибка: вернуть кривые и подсветку как было до задания
                 for (i, v) in ramp0.iter().enumerate() { let _ = c.ramps.set(i, v); }
-                for (i, dev, v) in c.undo_ddc.drain(..).rev() { let _ = set_backlight(&c.rig, i, &dev, v); }
+                for (i, dev, code, v) in c.undo_ddc.drain(..).rev() { let _ = vcp_set(&c.rig, i, &dev, code, v); }
             }
             c.show(vec![]);
             if let Some(w) = &c.web { let mut w = w.lock().unwrap(); if w.used { w.used = false; w.progress = 0.0; w.phase(if r.is_ok() { "done" } else { "stopped" }) } }
@@ -484,6 +567,10 @@ impl App {
             Ok(if hue::i18n::en() { format!("Result: {g}. {tip}") } else { format!("Результат: {g}. {tip}") })
         });
     }
+    fn start_hw_balance(&self, ui: &egui::Context, i: usize) {
+        let tm = self.mons[i].clone();
+        self.job(ui, tr("Баланс белого (DDC)", "White balance (DDC)"), move |c, st| do_hw_balance(c, st, i, &tm));
+    }
     fn start_live(&self, ui: &egui::Context, ti: usize) {
         self.job(ui, hue::i18n::tr("Подсказки для кнопок монитора", "Hints for monitor buttons"), move |c, _| {
             let orig = c.ramps.get(ti);
@@ -497,7 +584,8 @@ impl App {
     }
     fn set_ramp(&self, i: usize, mode: u8) {
         let id = self.mons[i].id.clone();
-        let t = self.store.lock().unwrap().targets.get(&id).cloned();
+        // загрузчик кривых восстанавливает только включённую коррекцию; блокировки по очереди: store, потом sh
+        let t = { let mut st = self.store.lock().unwrap(); if let Some(x) = st.targets.get_mut(&id) { x.enabled = mode == 0 } st.targets.get(&id).cloned() };
         let mut s = self.sh.lock().unwrap();
         let Some(t) = t else { return };
         let v = match mode { 0 => live_ramp(&t), 1 => vcgt_identity(), _ => vec2v(&t.backup) };
@@ -555,7 +643,7 @@ impl App {
 
 fn t_gamut(st: &Arc<Mutex<Store>>, id: &str) -> bool { st.lock().unwrap().targets.get(id).map(|t| t.gamut_on && t.gamut_m.is_some()).unwrap_or(false) }
 
-fn steps() -> [&'static str; 6] { [hue::i18n::tr("Подготовка", "Prepare"), hue::i18n::tr("Эталон", "Reference"), hue::i18n::tr("Подгонка", "Match"), hue::i18n::tr("Доводка", "Fine-tune"), hue::i18n::tr("Готово", "Done"), hue::i18n::tr("☀ Яркость", "☀ Brightness")] }
+fn steps() -> [&'static str; 7] { [hue::i18n::tr("Подготовка", "Prepare"), hue::i18n::tr("Эталон", "Reference"), hue::i18n::tr("Подгонка", "Match"), hue::i18n::tr("Доводка", "Fine-tune"), hue::i18n::tr("Готово", "Done"), hue::i18n::tr("☀ Яркость", "☀ Brightness"), hue::i18n::tr("▤ Профили", "▤ Profiles")] }
 // ================= Дизайн: светлая тема, мягкие карточки, линейная графика, один оранжевый акцент =================
 const ACC: Color32 = Color32::from_rgb(255, 90, 31);      // оранжевый акцент
 const INK: Color32 = Color32::from_rgb(17, 17, 17);       // основной текст и линии
@@ -909,6 +997,7 @@ impl App {
                             Some(v) => { ui.label(RichText::new(format!("✔ {}", v.grade())).size(18.0).color(grade_color(v.grade()))); }
                             None => { ui.label(RichText::new(hue::i18n::tr("не подогнан", "not matched")).size(18.0).color(MUTED)); }
                         }
+                        if ui.button(tr("Баланс белого (DDC)", "White balance (DDC)")).on_hover_text(tr("Сначала: программа сама подберёт R/G/B и яркость в меню монитора, чтобы его белый совпал с эталоном. Нужен цветовой режим «Пользовательский» и DDC/CI. Около минуты.", "First: the app sets R/G/B and brightness in the monitor menu so its white matches the reference. Needs the “User” colour mode and DDC/CI. About a minute.")).clicked() { self.cur = i; self.start_hw_balance(ctx, i) }
                         if ui.add(egui::Button::new(RichText::new(hue::i18n::tr("Подогнать", "Match").to_uppercase()).monospace().size(14.0).color(Color32::WHITE)).fill(ACC).corner_radius(6)).clicked() { self.cur = i; self.start_match(ctx, i) }
                     });
                 }
@@ -924,6 +1013,7 @@ impl App {
             }
             3 => self.finetune_ui(ui, ctx),
             5 => self.bright_screen(ui, ctx),
+            6 => self.profiles_screen(ui),
             _ => {
                 head(ui, hue::i18n::tr("Готово", "Done"), self.step);
                 let st = self.store.lock().unwrap().targets.clone();
@@ -1163,6 +1253,22 @@ fn ddc_set(dev: &str, v: u32) -> Result<()> { fake().lock().unwrap().insert(dev.
 #[cfg(not(windows))]
 fn ddc_get(dev: &str) -> Result<u32> { Ok(*fake().lock().unwrap().get(dev).unwrap_or(&50)) }
 
+/// Код VCP (DDC/CI) → (текущее, максимум). В виртуальном стенде: 0x10 — подсветка, 0x16/0x18/0x1A — усиление R/G/B.
+fn vcp_get(rig: &Option<Arc<Mutex<Rig>>>, i: usize, dev: &str, code: u8) -> Result<(u32, u32)> {
+    if let Some(r) = rig {
+        let r = r.lock().unwrap();
+        return Ok(match code { 0x16 | 0x18 | 0x1A => { let ch = ((code - 0x16) / 2) as usize; ((r.gains.get(i).map(|g| g[ch]).unwrap_or(1.0) * 50.0).round() as u32, 100) }
+            _ => (((r.level.get(i).copied().unwrap_or(1.0) - 0.25) / 0.75 * 100.0).round().clamp(0.0, 100.0) as u32, 100) });
+    }
+    #[cfg(windows)] { hue::winbright::ddc_get(dev, code) }
+    #[cfg(not(windows))] { let _ = i; Ok((*fake().lock().unwrap().get(&format!("{dev}:{code}")).unwrap_or(&50), 100)) }
+}
+fn vcp_set(rig: &Option<Arc<Mutex<Rig>>>, i: usize, dev: &str, code: u8, v: u32) -> Result<()> {
+    if code == 0x10 { return set_backlight(rig, i, dev, v) }
+    if let Some(r) = rig { let mut r = r.lock().unwrap(); let ch = ((code - 0x16) / 2) as usize; if let Some(g) = r.gains.get_mut(i) { g[ch] = (v as f64 / 50.0).min(1.3) } return Ok(()) }
+    #[cfg(windows)] { hue::winbright::ddc_set(dev, code, v) }
+    #[cfg(not(windows))] { fake().lock().unwrap().insert(format!("{dev}:{code}"), v); Ok(()) }
+}
 /// Установить яркость подсветки (и в виртуальном стенде).
 fn set_backlight(rig: &Option<Arc<Mutex<Rig>>>, i: usize, dev: &str, v: u32) -> Result<()> {
     if let Some(r) = rig && let Some(l) = r.lock().unwrap().level.get_mut(i) { *l = 0.25 + 0.75 * v as f64 / 100.0 }
@@ -1202,6 +1308,29 @@ fn bright_tick(store: &Arc<Mutex<Store>>, bs: &Arc<Mutex<BState>>, slot: &Arc<Mu
 }
 
 impl App {
+    /// Загрузчик кривых: Windows и программы (игры, драйвер после сна, смена разрешения) сбрасывают кривые видеокарты.
+    /// Раз в 3 секунды сверяем кривые каждого подогнанного монитора с нужными и возвращаем, если сбились.
+    fn start_loader(&self) {
+        let (store, env, fixes) = (self.store.clone(), self.env.clone(), self.loader_fixes.clone());
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_secs(3));
+            if JOB_BUSY.load(std::sync::atomic::Ordering::SeqCst) { continue }
+            let want: Vec<(usize, Vcgt)> = {
+                let s = store.lock().unwrap_or_else(|e| e.into_inner());
+                if !s.loader { continue }
+                let (mons, _) = env.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                mons.iter().enumerate().filter_map(|(i, m)| s.targets.get(&m.id).filter(|t| t.enabled && !t.vcgt.is_empty()).map(|t| (i, live_ramp(t)))).collect()
+            };
+            if want.is_empty() { continue }
+            let (mons, rig) = env.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let ramps = Ramps { rig, devs: mons.iter().map(|m| m.dev.clone()).collect() };
+            for (i, v) in want {
+                let cur = ramps.get(i);
+                let off = (0..3).flat_map(|ch| (0..256).step_by(15).map(move |k| (ch, k))).any(|(ch, k)| (cur[ch][k] as i32 - v[ch][k] as i32).abs() > 512);
+                if off && ramps.set(i, &v).is_ok() { let mut f = fixes.lock().unwrap(); f.0 += 1; f.1 = Some(Instant::now()); }
+            }
+        });
+    }
     fn start_daemon(&mut self) {
         use std::sync::atomic::Ordering::*;
         // каждый запуск получает свой номер; поток работает, пока номер актуален — двух демонов не бывает
@@ -1248,7 +1377,7 @@ impl App {
                 c.armed = false; // для каждого монитора — свой «Пуск»
                 c.gate(i)?;
                 let orig = ddc_get(&m.dev).unwrap_or(50);
-                c.undo_ddc.push((i, m.dev.clone(), orig));
+                c.undo_ddc.push((i, m.dev.clone(), 0x10, orig));
                 let mut tab = vec![];
                 for (k, &v) in levels.iter().enumerate() {
                     c.gate(i)?;
@@ -1275,7 +1404,7 @@ impl App {
             let (corr, want) = { let s = st.lock().unwrap(); (s.corr(), s.reference.iter().find(|x| x.rgb == [255; 3]).map(|x| x.xyz[1])) };
             let want = want.ok_or_else(|| anyhow::anyhow!(tr("Сначала измерьте эталон (шаг «Эталон»).", "Measure the reference first (“Reference” step).")))?;
             c.total = 9; c.armed = false; c.gate(i)?;
-            c.undo_ddc.push((i, m.dev.clone(), ddc_get(&m.dev).unwrap_or(50)));
+            c.undo_ddc.push((i, m.dev.clone(), 0x10, ddc_get(&m.dev).unwrap_or(50)));
             c.show(vec![(i, [255; 3])]);
             let mut pts = vec![];
             let (v, y) = hue::bright::search_backlight(want, |v| {
@@ -1710,6 +1839,7 @@ fn mcp_tools() -> serde_json::Value {
         t("set_correction", "Turn a monitor's calibration curves on, off (to compare) or restore the curves that were there before HUE.", serde_json::json!({"monitor": mon, "mode": {"type": "string", "enum": ["on", "off", "restore"]}}), &["monitor", "mode"]),
         t("set_gamut_matching", "Turn Windows 11 hardware gamut matching (MHC2 profile) on or off for a wider-gamut monitor.", serde_json::json!({"monitor": mon, "on": {"type": "boolean"}}), &["monitor", "on"]),
         t("match_backlight", "Background job: find the backlight (DDC) at which this monitor's white is as bright as the reference's, measuring with the sensor. The user must hang the sensor on the monitor; then press_start.", serde_json::json!({"monitor": mon}), &["monitor"]),
+        t("hw_balance", "Background job (run before start_match): set the monitor's own R/G/B gains and backlight over DDC/CI so its white, without any curves, matches the reference. Checks that the monitor obeys DDC (e.g. sRGB mode often locks it). The user must place the sensor; then press_start.", serde_json::json!({"monitor": mon}), &["monitor"]),
         t("set_backlight_trim", "Per-monitor backlight trim for auto-brightness, percent of brightness (−50…+100). Positive = brighter.", serde_json::json!({"monitor": mon, "percent": {"type": "number"}}), &["monitor", "percent"]),
         t("set_backlight", "Set monitor backlight brightness via DDC/CI, 0–100.", serde_json::json!({"monitor": mon, "value": {"type": "integer", "minimum": 0, "maximum": 100}}), &["monitor", "value"]),
     ])
@@ -1755,6 +1885,7 @@ impl App {
                     });
                 }
                 "match_backlight" => self.start_backlight_match(ctx, i),
+                "hw_balance" => { self.cur = i; self.start_hw_balance(ctx, i) }
                 "apply_manual" => {
                     let c0 = self.cur; self.cur = i; self.visual_update(); self.cur = c0;
                     // агент сразу будет мерить — профиль записываем и назначаем немедленно, без задержки
@@ -1803,6 +1934,7 @@ fn mcp_call(name: &str, a: &serde_json::Value, st: &Arc<Mutex<Store>>, sh: &Arc<
             Ok(json!({"reference": rows(&s.reference), "final": t.map(|t| rows(&t.final_meas)), "scale": t.map(|t| t.scale),
                 "verify": t.and_then(|t| t.verdict.as_ref()).map(|v| v.rows.iter().map(|r| json!({"rgb": r.0, "expected": r.1, "measured": r.2, "de2000": r.3})).collect::<Vec<_>>())}))
         }
+        "hw_balance" => { need_idle()?; mcp_idx(mons, a)?; if st.lock().unwrap().reference.is_empty() { return Err("no reference yet: call start_reference first".into()) } show(); queue(name); Ok(json!({"started": true, "note": "ask the user to place the sensor on this monitor (User colour mode, DDC/CI on), then press_start; poll get_status. Afterwards run start_match."})) }
         "match_backlight" => { need_idle()?; mcp_idx(mons, a)?; if st.lock().unwrap().reference.is_empty() { return Err("no reference yet: call start_reference first".into()) } show(); queue(name); Ok(json!({"started": true, "note": "ask the user to place the sensor on this monitor, then press_start; poll get_status"})) }
         "set_backlight_trim" => {
             let i = mcp_idx(mons, a)?; let p = a["percent"].as_f64().ok_or("percent required")?.clamp(-50.0, 100.0);
@@ -1905,3 +2037,75 @@ impl App {
 
 /// Кривые для видеокарты: при подгонке охвата они уже внутри профиля MHC2 — тогда нейтральные.
 fn live_ramp(t: &Target) -> Vcgt { if t.gamut_on && t.gamut_m.is_some() { vcgt_identity() } else { vec2v(&t.vcgt) } }
+
+// ================= Профили: что применено к каждому монитору, загрузчик кривых, ограничение Windows =================
+impl App {
+    fn profiles_screen(&mut self, ui: &mut egui::Ui) {
+        head(ui, tr("Профили мониторов", "Monitor profiles"), self.step);
+        hint(ui, tr("Что сейчас применено к каждому монитору. Включайте, выключайте для сравнения и возвращайте как было — без перекалибровки.", "What is applied to each monitor right now. Turn it on, off to compare, or restore the original — without recalibrating."));
+        ui.add_space(10.0);
+        let targets = self.store.lock().unwrap().targets.clone();
+        let synth = self.store.lock().unwrap().synth_ref;
+        for i in 0..self.mons.len() {
+            let m = self.mons[i].clone();
+            card(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("{}. {}", i + 1, m.title)).font(sb(17.0)).color(INK));
+                    if i == self.refi && !synth { ui.label(RichText::new(tr("эталон", "reference").to_uppercase()).monospace().size(12.0).color(Color32::WHITE).background_color(ACC)); }
+                });
+                match targets.get(&m.id) {
+                    None => { hint(ui, if i == self.refi && !synth { tr("Эталон не трогаем: его цвета — образец для остальных.", "The reference is left untouched: its colours are the target for the others.") } else { tr("Не подогнан.", "Not matched.") }); }
+                    Some(t) => {
+                        let prof = if t.gamut_on { &t.gamut_icc } else { &t.icc };
+                        let name = std::path::Path::new(prof).file_name().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
+                        ui.label(mono(&format!("{}  ·  {}", name, fmt_date(t.date))));
+                        ui.horizontal(|ui| {
+                            ui.label(mono(if t.enabled { tr("● коррекция включена", "● correction on") } else { tr("○ коррекция выключена", "○ correction off") }).color(if t.enabled { OK } else { MUTED }));
+                            if t.gamut_on { ui.label(mono(tr("· матрица охвата MHC2", "· MHC2 gamut matrix"))); }
+                            if let Some(v) = &t.verdict { ui.label(RichText::new(format!("· {} · ΔE {:.1}", v.grade(), v.mean)).color(grade_color(v.grade()))); }
+                        });
+                        ui.horizontal(|ui| {
+                            if ui.button(tr("Включить", "Turn on")).clicked() { self.set_ramp(i, 0) }
+                            if ui.button(tr("Выключить (сравнить)", "Turn off (compare)")).clicked() { self.set_ramp(i, 1) }
+                            if ui.button(tr("Вернуть как было до HUE", "Restore as before HUE")).clicked() { self.set_ramp(i, 2) }
+                            if ui.button(tr("Назначить профиль заново", "Re-assign profile")).clicked() {
+                                #[cfg(windows)] { let r = hue::win::install_icc(std::path::Path::new(prof), &m.device_id); self.sh.lock().unwrap().log(match r { Ok(()) => tr("Профиль назначен", "Profile assigned").to_string(), Err(e) => e.to_string() }); }
+                                self.set_ramp(i, 0);
+                            }
+                            if ui.button(tr("Открыть папку", "Open folder")).clicked() { let _ = std::process::Command::new(if cfg!(windows) { "explorer" } else { "xdg-open" }).arg(if cfg!(windows) { format!("/select,{prof}") } else { std::path::Path::new(prof).parent().map(|p| p.to_string_lossy().to_string()).unwrap_or_default() }).spawn(); }
+                        });
+                    }
+                }
+            });
+            ui.add_space(8.0);
+        }
+        ui.add_space(6.0);
+        card(ui, |ui| {
+            ui.label(RichText::new(tr("Загрузчик кривых", "Curve loader")).font(sb(17.0)).color(INK));
+            let mut on = self.store.lock().unwrap().loader;
+            if ui.checkbox(&mut on, tr("Следить, чтобы коррекция не слетала (после сна, смены разрешения, игр, обновления драйвера)", "Keep the correction applied (after sleep, resolution changes, games, driver updates)")).changed() { let mut s = self.store.lock().unwrap(); s.loader = on; s.save(); }
+            let (n, last) = *self.loader_fixes.lock().unwrap();
+            hint(ui, &if n == 0 { tr("Пока сбоев не было. Работает, пока HUE запущен (в том числе в трее).", "No resets so far. Works while HUE is running (tray included).").to_string() }
+                else if hue::i18n::en() { format!("Restored {n} times, last {} s ago.", last.map(|t| t.elapsed().as_secs()).unwrap_or(0)) } else { format!("Восстанавливал {n} раз, последний — {} с назад.", last.map(|t| t.elapsed().as_secs()).unwrap_or(0)) });
+            hint(ui, tr("Чтобы коррекция была с самого включения ПК, в «☀ Яркость» включите «Запускать вместе с Windows».", "To have the correction from power-on, enable “Start with Windows” on “☀ Brightness”."));
+        });
+        ui.add_space(8.0);
+        card(ui, |ui| {
+            ui.label(RichText::new(tr("Ограничение Windows на коррекцию", "Windows limit on correction")).font(sb(17.0)).color(INK));
+            hint(ui, tr("Windows по умолчанию не пропускает сильную коррекцию кривыми (например, если белый монитора сильно отличается от эталона). Лучше сначала сделать «Баланс белого (DDC)» на шаге «Подгонка» — тогда коррекция слабая. Если не помогло, снимите ограничение.", "By default Windows refuses strong curve corrections (e.g. when the monitor's white is far from the reference). Prefer “White balance (DDC)” on the “Match” step first — then the correction is small. If that is not enough, lift the limit."));
+            #[cfg(windows)] {
+                let v = hue::win::gamma_range();
+                ui.horizontal(|ui| {
+                    ui.label(mono(&match v { Some(256) => tr("● ограничение снято", "● limit lifted").to_string(), Some(x) => format!("GdiIcmGammaRange = {x}"), None => tr("○ стандартное ограничение Windows", "○ default Windows limit").to_string() }).color(if v == Some(256) { OK } else { MUTED }));
+                    if v != Some(256) && ui.button(tr("Снять ограничение (спросит права администратора)", "Lift the limit (asks for administrator rights)")).clicked() {
+                        let r = hue::win::unlock_gamma_range();
+                        self.sh.lock().unwrap().log(match r { Ok(()) => tr("Ограничение снято. Если кривые всё ещё отклоняются — перезагрузите компьютер.", "Limit lifted. If curves are still rejected, restart the computer.").to_string(), Err(e) => e.to_string() });
+                    }
+                });
+            }
+            #[cfg(not(windows))] hint(ui, tr("(только в Windows)", "(Windows only)"));
+        });
+    }
+}
+/// Дата профиля для подписи.
+fn fmt_date(t: u64) -> String { let d = days(t); if d < 1.0 { tr("сегодня", "today").into() } else if hue::i18n::en() { format!("{d:.0} days ago") } else { format!("{d:.0} дн. назад") } }

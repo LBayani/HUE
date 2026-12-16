@@ -62,8 +62,10 @@ impl VDisplay {
         let w = [[0.305, 0.325], [0.318, 0.335], [0.300, 0.318]][i % 3];
         Self::new(p, w, 150.0 + 30.0 * i as f64, [2.35, 2.25, 2.1], 0.2)
     }
-    pub fn show(&self, rgb: [u8; 3], vcgt: &Vcgt) -> V3 {
-        let c = [0, 1, 2].map(|i| vcgt_at(vcgt, i, rgb[i] as f64 / 255.0).powf(self.gamma[i]));
+    pub fn show(&self, rgb: [u8; 3], vcgt: &Vcgt) -> V3 { self.show_g(rgb, vcgt, [1.0; 3]) }
+    /// С учётом усиления каналов в меню монитора (R/G/B gain по DDC), 1.0 — заводское.
+    pub fn show_g(&self, rgb: [u8; 3], vcgt: &Vcgt, g: [f64; 3]) -> V3 {
+        let c = [0, 1, 2].map(|i| g[i] * vcgt_at(vcgt, i, rgb[i] as f64 / 255.0).powf(self.gamma[i]));
         let x = mul(&self.m, c);
         [0, 1, 2].map(|i| x[i] + self.black[i])
     }

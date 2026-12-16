@@ -16,7 +16,7 @@ pub trait Sensor: Send {
 }
 
 /// Состояние виртуального стенда: что показано на каком дисплее и какие кривые загружены.
-pub struct Rig { pub level: Vec<f64>, pub displays: Vec<VDisplay>, pub shown: Option<(usize, [u8; 3])>, pub vcgt: Vec<Vcgt> }
+pub struct Rig { pub level: Vec<f64>, pub displays: Vec<VDisplay>, pub shown: Option<(usize, [u8; 3])>, pub vcgt: Vec<Vcgt>, pub gains: Vec<[f64; 3]> }
 pub struct Mock { pub rig: Arc<Mutex<Rig>>, pub s: VSensor }
 impl Sensor for Mock {
     fn name(&self) -> String { crate::i18n::tr("Виртуальный датчик (Mock)", "Virtual sensor (mock)").into() }
@@ -25,7 +25,8 @@ impl Sensor for Mock {
         let r = self.rig.lock().unwrap();
         let Some((d, rgb)) = r.shown else { return Ok([0.0; 3]) };
         let k = r.level.get(d).copied().unwrap_or(1.0);
-        let x = r.displays[d % r.displays.len()].show(rgb, &r.vcgt[d]).map(|v| v * k);
+        let g = r.gains.get(d).copied().unwrap_or([1.0; 3]);
+        let x = r.displays[d % r.displays.len()].show_g(rgb, &r.vcgt[d], g).map(|v| v * k);
         drop(r);
         Ok(self.s.read(x))
     }
