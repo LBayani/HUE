@@ -93,3 +93,39 @@ fn synthetic_reference_works_for_matching() {
     let ver = verify(&reference, &measure(&tgt, &mut s, &patchset("verify"), &v, &ID), sc);
     assert!(ver.gray_mean < 1.0 && ver.white_de < 1.0, "gray {} white {}", ver.gray_mean, ver.white_de);
 }
+
+#[test]
+fn gamut_correction_wide_monitor() {
+    // эталон sRGB; цель — широкий охват (как P3+), уже с подогнанными кривыми
+    let reference = synth_reference(&patchset("standard"), 120.0);
+    let refm = Model::build(&reference, &|_, x| x).unwrap();
+    let mut d = VDisplay::new([[0.69, 0.30], [0.22, 0.72], [0.15, 0.045]], D65_XY, 160.0, [2.2; 3], 0.1);
+    let mut s = VSensor::aged(); s.err = ID;
+    let ramp = gray_ramp(11);
+    let native = Model::build(&measure(&d, &mut s, &ramp, &vcgt_identity(), &ID), &|_, v| v).unwrap();
+    let rw = reference.iter().find(|m| m.rgb == [255; 3]).unwrap().xyz;
+    let sh = white_shift(rw, 0.0, 0.0);
+    let sc = lum_scale(&native, rw, &sh);
+    let mut v = compute_vcgt(&reference, &native, sc, &sh);
+    for _ in 0..2 { let cur = v; let m = Model::build(&measure(&d, &mut s, &ramp, &cur, &ID), &|ch, x| vcgt_at(&cur, ch, x)).unwrap(); v = compute_vcgt(&reference, &m, sc, &sh); }
+    let fin = Model::build(&measure(&d, &mut s, &patchset("quick"), &v, &ID), &|_, x| x).unwrap();
+    assert!(primaries_gap(&refm, &native) > 0.03);
+    let set = [[255u8, 0, 0], [0, 255, 0], [0, 0, 255], [0, 255, 255], [255, 0, 255], [255, 255, 0], [224, 172, 140], [128, 128, 128]];
+    let de = |d: &VDisplay, m: Option<&M3>| -> f64 {
+        set.iter().map(|&c| { let c2 = m.map(|m| apply_mhc2(m, c)).unwrap_or(c);
+            let r = reference.iter().find(|x| x.rgb == c).map(|x| x.xyz).unwrap_or_else(|| refm.forward(c.map(|v| v as f64 / 255.0)));
+            de_xyz(r.map(|x| x * sc), d.show(c2, &v), rw.map(|x| x * sc)) }).sum::<f64>() / set.len() as f64
+    };
+    let before = de(&d, None);
+    let a = gamut_matrix(&refm, &fin, sc).unwrap();
+    let m = mhc2_matrix(&a);
+    let after = de(&d, Some(&m));
+    let wrong = de(&d, Some(&transpose(&m)));
+    eprintln!("gamut ΔE before {before:.2} after {after:.2} transposed {wrong:.2}");
+    assert!(before > 4.0 && after < 2.0 && after < before / 3.0, "before {before} after {after}");
+    // ICC с тегом MHC2 собирается и имеет 12 тегов
+    let p = icc_mhc2("t", &fin, &v, Some(&m));
+    assert_eq!(u32::from_be_bytes([p[128], p[129], p[130], p[131]]), 12);
+    assert!(p.windows(4).any(|w| w == b"MHC2") && p.windows(4).any(|w| w == b"sf32"));
+    d.black = [0.0; 3];
+}

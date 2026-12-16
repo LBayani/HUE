@@ -33,11 +33,12 @@ fn data_dir() -> PathBuf {
 #[derive(Serialize, Deserialize, Clone, Default)]
 struct SensorCorr { #[serde(default)] per_patch: Vec<([u8; 3], f64, f64, f64)>, m: M3, date: u64, ref_id: String, de_before: f64, de_after: f64, gamma: f64, mode: String }
 #[derive(Serialize, Deserialize, Clone, Default)]
-struct Target { #[serde(default)] manual: Manual, #[serde(default)] gap: f64, #[serde(default)] final_meas: Vec<Meas>, vcgt: Vec<Vec<u16>>, backup: Vec<Vec<u16>>, scale: f64, ramp_meas: Vec<Meas>, ramp_vcgt: Vec<Vec<u16>>, warm: f64, tint: f64, verdict: Option<Verdict>, icc: String, date: u64 }
+struct Target { #[serde(default)] gamut_icc: String, #[serde(default)] gamut_on: bool, #[serde(default)] manual: Manual, #[serde(default)] gap: f64, #[serde(default)] final_meas: Vec<Meas>, vcgt: Vec<Vec<u16>>, backup: Vec<Vec<u16>>, scale: f64, ramp_meas: Vec<Meas>, ramp_vcgt: Vec<Vec<u16>>, warm: f64, tint: f64, verdict: Option<Verdict>, icc: String, date: u64 }
 #[derive(Serialize, Deserialize, Clone)]
-struct Store { #[serde(default)] precise_match: bool, #[serde(default)] winphys: HashMap<String, [i32; 4]>, #[serde(default)] lang: Option<String>, #[serde(default)] synth_ref: bool, #[serde(default)] synth_nits: f64, #[serde(default)] winpos: HashMap<String, [f32; 2]>, #[serde(default)] bright: Bright, #[serde(default)] precise: bool, #[serde(default)] win: HashMap<String, [f32; 2]>, sensor: Option<SensorCorr>, reference: Vec<Meas>, ref_id: String, ref_date: u64, passport: String, targets: HashMap<String, Target>, patch_mm: f64, delay_ms: u64, primaries: String, iters: usize }
+struct Store { #[serde(default = "yes")] mcp: bool, #[serde(default)] precise_match: bool, #[serde(default)] winphys: HashMap<String, [i32; 4]>, #[serde(default)] lang: Option<String>, #[serde(default)] synth_ref: bool, #[serde(default)] synth_nits: f64, #[serde(default)] winpos: HashMap<String, [f32; 2]>, #[serde(default)] bright: Bright, #[serde(default)] precise: bool, #[serde(default)] win: HashMap<String, [f32; 2]>, sensor: Option<SensorCorr>, reference: Vec<Meas>, ref_id: String, ref_date: u64, passport: String, targets: HashMap<String, Target>, patch_mm: f64, delay_ms: u64, primaries: String, iters: usize }
+fn yes() -> bool { true }
 impl Default for Store {
-    fn default() -> Self { Store { precise_match: false, winphys: HashMap::new(), lang: None, synth_ref: false, synth_nits: 120.0, winpos: HashMap::new(), bright: Bright::default(), precise: false, win: HashMap::new(), sensor: None, reference: vec![], ref_id: String::new(), ref_date: 0, targets: HashMap::new(), patch_mm: 140.0, delay_ms: 150, primaries: "sRGB".into(), iters: 3,
+    fn default() -> Self { Store { mcp: true, precise_match: false, winphys: HashMap::new(), lang: None, synth_ref: false, synth_nits: 120.0, winpos: HashMap::new(), bright: Bright::default(), precise: false, win: HashMap::new(), sensor: None, reference: vec![], ref_id: String::new(), ref_date: 0, targets: HashMap::new(), patch_mm: 140.0, delay_ms: 150, primaries: "sRGB".into(), iters: 3,
         passport: hue::i18n::tr("PA279CRV: Preset sRGB, яркость 50, контраст 80, 6500K, Gamma 2.2, вход Full, Gain не трогать", "PA279CRV: Preset sRGB, brightness 50, contrast 80, 6500K, Gamma 2.2, input Full, do not touch Gain").into() } }
 }
 impl Store {
@@ -52,7 +53,7 @@ impl Store {
 
 /// Общее состояние UI ↔ рабочий поток.
 #[derive(Default)]
-struct Sh { drawn: Option<(usize, [u8; 3])>, seen: Option<([u8; 3], V3, Option<V3>, f64)>, wait_go: bool, go: bool, paused: bool, rows: Vec<([u8; 3], f64, V3)>, patches: Vec<(usize, [u8; 3])>, status: String, progress: f32, log: Vec<String>, busy: bool, stop: bool, live: Option<V3>, lux: Option<f64> }
+struct Sh { mres: serde_json::Value, drawn: Option<(usize, [u8; 3])>, seen: Option<([u8; 3], V3, Option<V3>, f64)>, wait_go: bool, go: bool, paused: bool, rows: Vec<([u8; 3], f64, V3)>, patches: Vec<(usize, [u8; 3])>, status: String, progress: f32, log: Vec<String>, busy: bool, stop: bool, live: Option<V3>, lux: Option<f64> }
 impl Sh { fn log(&mut self, s: impl Into<String>) { let s = s.into(); self.status = s.clone(); self.log.push(s); } }
 
 /// Управление кривыми видеокарты (реальные или виртуальные).
@@ -232,17 +233,29 @@ fn do_match(c: &mut Ctx, st: &Arc<Mutex<Store>>, ti: usize, tm: &Mon, rname: &st
     std::fs::write(&icc, export::icc(&format!("HUE {} -> {}", tm.title, rname), &fm, &v))?;
     std::fs::write(dir.join("calibration.cal"), export::cal(&v))?;
     std::fs::write(dir.join("ref_to_target_33.cube"), export::cube_m(&refm, &fm, sc, 33, &man))?;
+    // Охват шире эталона → матрица MHC2: Windows 11 сама пересчитывает цвета всего экрана
+    let mut gamut_icc = String::new();
+    if gap > 0.015 {
+        if let Some(a) = gamut_matrix(&refm, &fm, sc) {
+            let mut look = refm.clone();
+            look.m = look.m.map(|r| r.map(|x| x * sc)); look.black = look.black.map(|x| x * sc); look.white = look.white.map(|x| x * sc);
+            let p = dir.join(format!("HUE_{}_gamut.icc", tm.id));
+            std::fs::write(&p, export::icc_mhc2(&format!("HUE {} -> {} (gamut)", tm.title, rname), &look, &v, Some(&mhc2_matrix(&a))))?;
+            gamut_icc = p.to_string_lossy().into();
+        }
+    }
+    let use_gamut = !gamut_icc.is_empty();
     let cut = (0..3).map(|ch| 1.0 - v[ch][255] as f64 / 65535.0).fold(0.0, f64::max);
     let mut s = st.lock().unwrap();
     let t = s.targets.entry(tm.id.clone()).or_default();
     *t = Target { manual: man.clone(), gap, final_meas: fin.clone(), vcgt: v2vec(&v), backup: if t.backup.is_empty() { v2vec(&backup) } else { t.backup.clone() }, scale: sc,
-        ramp_meas: last.0, ramp_vcgt: v2vec(&last.1), warm, tint, verdict: None, icc: icc.to_string_lossy().into(), date: now() };
+        ramp_meas: last.0, ramp_vcgt: v2vec(&last.1), warm, tint, verdict: None, icc: icc.to_string_lossy().into(), date: now(), gamut_on: use_gamut, gamut_icc: gamut_icc.clone() };
     drop(s);
     #[cfg(windows)]
-    if c.rig.is_none() { if let Err(e) = hue::win::install_icc(&icc, &tm.device_id) { c.sh.lock().unwrap().log((if hue::i18n::en() { format!("Windows profile not assigned: {e}") } else { format!("Профиль Windows не назначен: {e}") })) } }
-    if gap > 0.015 {
-        return Ok(if hue::i18n::en() { format!("This monitor has a wider gamut than the reference (Δxy {gap:.3}): saturated colours (blue, red) will differ — curves cannot fix that. Best: switch the monitor to its sRGB mode in its menu and match again. Otherwise use hue correction on the “Fine-tune” screen.") }
-            else { format!("У этого монитора охват шире эталона (Δxy {gap:.3}): насыщенные цвета (синий, красный) будут отличаться — кривыми это не исправить. Лучше всего: включите в меню монитора режим sRGB и подгоните заново. Иначе — коррекция оттенков на экране «Доводка».") });
+    if c.rig.is_none() { let prof = if use_gamut { PathBuf::from(&gamut_icc) } else { icc.clone() }; if let Err(e) = hue::win::install_icc(&prof, &tm.device_id) { c.sh.lock().unwrap().log((if hue::i18n::en() { format!("Windows profile not assigned: {e}") } else { format!("Профиль Windows не назначен: {e}") })) } }
+    if use_gamut {
+        return Ok(if hue::i18n::en() { format!("This monitor has a wider gamut than the reference (Δxy {gap:.3}). HUE has turned on automatic gamut matching: Windows 11 now recalculates every colour on this screen to the reference. Press “Check” to confirm. If saturated colours did not change, your graphics driver does not support it — then use the monitor's sRGB mode or the 3D LUT.") }
+            else { format!("У этого монитора охват шире эталона (Δxy {gap:.3}). HUE включил автоматическую подгонку охвата: Windows 11 теперь пересчитывает все цвета этого экрана под эталон. Нажмите «Проверить», чтобы убедиться. Если насыщенные цвета не изменились — драйвер видеокарты этого не умеет, тогда используйте режим sRGB монитора или 3D LUT.") });
     }
     Ok(if cut > 0.15 { hue::i18n::tr("Совет: убавьте яркость или цвет кнопками монитора и повторите — так будет плавнее.", "Tip: lower brightness or colour with the monitor buttons and repeat — the result will be smoother.").into() } else { String::new() })
 }
@@ -276,6 +289,8 @@ struct App {
     placed: std::collections::HashSet<usize>, recenter: bool,
     /// Образец на экране «Доводка» и предпросмотр 3D LUT.
     pattern: [u8; 3], lut_preview: bool,
+    /// MCP: сервер и очередь команд от агентов (выполняются в потоке UI).
+    mcp: Option<hue::mcp::Server>, mcpq: Arc<Mutex<Vec<(String, serde_json::Value)>>>, mcp_open: bool,
     #[cfg(windows)] tray: Option<tray_icon::TrayIcon>, frame: u64, hide_pending: bool,
 }
 
@@ -288,7 +303,7 @@ impl App {
         let n = mons.len();
         let mut a = App { store: Arc::new(Mutex::new(store)), sh: Default::default(), targets: (0..n).map(|i| i != refi).collect(), mons, refi, cur: 0, step: 0,
             kind: if cfg!(windows) { SensorKind::Huey } else { SensorKind::Mock }, sensor: Default::default(), sensor_name: String::new(), sensor_ok: false, rig: None,
-            started: Instant::now(), identify: None, visual: false, live: false, web: None, web_open: false, bs: Default::default(), running: Default::default(), hk_tid: 0, vp: HashMap::new(), placed: Default::default(), recenter: false, pattern: [255; 3], lut_preview: false, #[cfg(windows)] tray: None, frame: 0, hide_pending: false };
+            started: Instant::now(), identify: None, visual: false, live: false, web: None, web_open: false, bs: Default::default(), running: Default::default(), hk_tid: 0, vp: HashMap::new(), placed: Default::default(), recenter: false, pattern: [255; 3], lut_preview: false, mcp: None, mcpq: Default::default(), mcp_open: false, #[cfg(windows)] tray: None, frame: 0, hide_pending: false };
         a.cur = (0..n).find(|&i| a.targets[i]).unwrap_or(0);
         a.connect();
         for (i, m) in a.mons.iter().enumerate() { a.store.lock().unwrap().bright.mons.entry(m.id.clone()).or_insert(MonBright { managed: i != a.refi, ..Default::default() }); }
@@ -510,6 +525,7 @@ impl eframe::App for App {
                 tray::show(false);
             }
         }
+        self.mcp_pump(ctx);
         let busy = self.sh.lock().unwrap().busy;
         if busy || self.identify.is_some() { ctx.request_repaint_after(Duration::from_millis(100)) }
         // левая панель-«линейка» с шагами, как в референсе
@@ -549,6 +565,9 @@ impl eframe::App for App {
                 let online = self.web.as_ref().map(|w| { let s = w.state.lock().unwrap(); s.enabled && s.online() }).unwrap_or(false);
                 let lbl = format!("{}{}", tr("📱 Веб-эталон", "📱 Web reference"), if online { "  ●" } else { "" });
                 if ui.add(egui::Button::new(RichText::new(lbl).size(15.0).color(if online { OK } else { INK })).fill(if self.web_open { Color32::WHITE } else { Color32::from_rgb(226, 226, 222) }).min_size(egui::vec2(174.0, 38.0))).clicked() { self.web_open = !self.web_open }
+                ui.add_space(6.0);
+                let lbl = format!("{}{}", tr("🤖 ИИ-агенты (MCP)", "🤖 AI agents (MCP)"), if self.mcp.is_some() { "  ●" } else { "" });
+                if ui.add(egui::Button::new(RichText::new(lbl).size(15.0).color(if self.mcp.is_some() { OK } else { INK })).fill(if self.mcp_open { Color32::WHITE } else { Color32::from_rgb(226, 226, 222) }).min_size(egui::vec2(174.0, 38.0))).clicked() { self.mcp_open = !self.mcp_open }
             });
         });
         // нижняя панель: что видит датчик + оранжевая линия прогресса + управление
@@ -595,6 +614,13 @@ impl eframe::App for App {
                 .open(&mut open).resizable(false).collapsible(false).default_width(600.0).frame(egui::Frame::window(&ctx.style()).inner_margin(egui::Margin::same(22)))
                 .show(ctx, |ui| ui.add_enabled_ui(!busy, |ui| self.web_panel(ui, ctx)));
             self.web_open = open;
+        }
+        if self.mcp_open {
+            let mut open = true;
+            egui::Window::new(RichText::new(tr("🤖 ИИ-агенты (MCP)", "🤖 AI agents (MCP)")).font(sb(18.0)).color(INK))
+                .open(&mut open).resizable(false).collapsible(false).default_width(620.0).frame(egui::Frame::window(&ctx.style()).inner_margin(egui::Margin::same(22)))
+                .show(ctx, |ui| self.mcp_panel(ui, ctx));
+            self.mcp_open = open;
         }
         self.patch_windows(ctx);
     }
@@ -908,13 +934,15 @@ fn dev_table(ui: &mut egui::Ui, id: &str, rows: Vec<([u8; 3], String, String)>) 
 }
 
 fn main() -> eframe::Result {
-    let daemon = std::env::args().any(|x| x == "--daemon");
+    if std::env::args().any(|x| x == "--mcp") { hue::mcp::stdio_bridge(hue::mcp::PORT); return Ok(()) }
+    let daemon = std::env::args().any(|x| x == "--daemon" || x == "--tray");
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).expect("icon");
     let opts = eframe::NativeOptions { viewport: ViewportBuilder::default().with_icon(icon.clone()).with_inner_size([1180.0, std::env::var("HUE_H").ok().and_then(|v| v.parse().ok()).unwrap_or(780.0)]).with_title(hue::i18n::tr("HUE — одинаковый цвет на всех мониторах", "HUE — the same colour on every monitor")), ..Default::default() };
     eframe::run_native("HUE", opts, Box::new(|cc| {
         setup_style(&cc.egui_ctx);
         #[allow(unused_mut)]
         let mut app = App::new();
+        if app.store.lock().unwrap().mcp { app.start_mcp(&cc.egui_ctx); }
         #[cfg(windows)] {
             use raw_window_handle::{HasWindowHandle, RawWindowHandle};
             if let Ok(h) = cc.window_handle() { if let RawWindowHandle::Win32(w) = h.as_raw() { tray::set_hwnd(w.hwnd.get()) } }
@@ -1305,6 +1333,27 @@ impl App {
         let gap = self.store.lock().unwrap().targets.get(&id).map(|t| t.gap).unwrap_or(0.0);
         if gap > 0.015 {
             ui.add_space(10.0);
+            let (gi, gon, icc, dev) = { let st = self.store.lock().unwrap(); let t = &st.targets[&id]; (t.gamut_icc.clone(), t.gamut_on, t.icc.clone(), self.mons[self.cur].device_id.clone()) };
+            card(ui, |ui| {
+                ui.label(RichText::new(tr("Автоподгонка охвата (Windows 11)", "Automatic gamut matching (Windows 11)")).font(sb(17.0)).color(INK));
+                if gi.is_empty() { hint(ui, tr("Подгоните монитор заново — HUE рассчитает матрицу охвата автоматически.", "Match the monitor again — HUE will compute the gamut matrix automatically.")); }
+                else {
+                    hint(ui, tr("Матрица в профиле (тег MHC2) пересчитывает насыщенные цвета под эталон на всём экране — в браузере, фото и видео. Нужны Windows 11 и видеокарта NVIDIA GTX 10xx / AMD RX 400 / Intel 10-го поколения или новее.",
+                        "A matrix in the profile (MHC2 tag) remaps saturated colours to the reference across the whole screen — browser, photos, video. Needs Windows 11 and an NVIDIA GTX 10xx / AMD RX 400 / Intel 10th gen GPU or newer."));
+                    ui.horizontal(|ui| {
+                        ui.label(mono(if gon { tr("● ВКЛЮЧЕНА", "● ON") } else { tr("○ ВЫКЛЮЧЕНА", "○ OFF") }).color(if gon { OK } else { MUTED }));
+                        let lbl = if gon { tr("Выключить", "Turn off") } else { tr("Включить", "Turn on") };
+                        if ui.button(lbl).clicked() {
+                            let p = if gon { icc.clone() } else { gi.clone() };
+                            #[cfg(windows)] let r = hue::win::install_icc(std::path::Path::new(&p), &dev).map_err(|e| e.to_string());
+                            #[cfg(not(windows))] let r: Result<(), String> = { let _ = (&p, &dev); Ok(()) };
+                            match r { Ok(()) => { let mut st = self.store.lock().unwrap(); st.targets.get_mut(&id).unwrap().gamut_on = !gon; st.save(); }
+                                Err(e) => self.sh.lock().unwrap().log(e) }
+                        }
+                    });
+                }
+            });
+            ui.add_space(10.0);
             card(ui, |ui| {
                 ui.label(RichText::new(tr("Охват этого монитора шире эталона", "This monitor’s gamut is wider than the reference")).font(sb(17.0)).color(WARN));
                 hint(ui, &if hue::i18n::en() { format!("Its primaries differ by Δxy {gap:.3}. That is why blue looks violet and red looks orange: brightness curves change only lightness and white balance, not the hue of saturated colours.") }
@@ -1367,5 +1416,196 @@ impl App {
         });
         ui.add_space(16.0);
         if big(ui, hue::i18n::tr("Далее  ›", "Next  ›")) { self.visual = false; self.step = 4 }
+    }
+}
+
+// ================= MCP: агенты помогают калибровать =================
+fn mcp_tools() -> serde_json::Value {
+    let mon = serde_json::json!({"type": "integer", "description": "Monitor index from get_status"});
+    let t = |n: &str, d: &str, props: serde_json::Value, req: &[&str]| serde_json::json!({"name": n, "description": d, "inputSchema": {"type": "object", "properties": props, "required": req}});
+    serde_json::json!([
+        t("get_status", "Monitors (index, which is the reference, match result ΔE, gamut gap, manual corrections, gamut matching on/off), sensor state, current job, progress, whether HUE waits for the user to press Start, last log lines.", serde_json::json!({}), &[]),
+        t("get_measurements", "Measured data for a monitor: reference XYZ per patch, final XYZ of the matched monitor, verification rows (rgb, expected XYZ, measured XYZ, ΔE2000).", serde_json::json!({"monitor": mon}), &["monitor"]),
+        t("start_reference", "Background job: (re)calibrate the sensor if older than 30 days and measure the reference monitor. The user must hang the sensor on the reference monitor.", serde_json::json!({"monitor": {"type": "integer", "description": "Reference monitor index (optional)"}}), &[]),
+        t("start_match", "Background job: match a monitor to the reference, then verify it. For a wider-gamut monitor HUE also builds a Windows 11 MHC2 gamut matrix automatically.", serde_json::json!({"monitor": mon, "precise": {"type": "boolean", "description": "Slower, more patches and passes"}}), &["monitor"]),
+        t("verify", "Background job: measure the verification set on a matched monitor and grade it.", serde_json::json!({"monitor": mon}), &["monitor"]),
+        t("measure_color", "Show one colour on a monitor and measure it with the sensor (the sensor must already hang on that monitor). Returns XYZ, xyY, the colour expected from the reference and ΔE2000. Poll get_status: result appears in last_measurement.", serde_json::json!({"monitor": mon, "rgb": {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 255}, "minItems": 3, "maxItems": 3}}), &["monitor", "rgb"]),
+        t("press_start", "Press Start: continue a job that waits for the user to place the sensor. Only call after the user confirmed the sensor is in place.", serde_json::json!({}), &[]),
+        t("pause", "Pause or resume the running job.", serde_json::json!({"paused": {"type": "boolean"}}), &["paused"]),
+        t("stop", "Stop the running job.", serde_json::json!({}), &[]),
+        t("set_manual", "Change manual corrections of a matched monitor and apply them at once (whole screen). Only given fields change. gain[3] 0.8–1 highlights balance R,G,B; lift[3] 0–0.05 shadows; gamma 0.7–1.4 midtones (>1 darker); black 0–0.1; white 0.5–1; warm/tint −1…1 white point; hue[6] degrees −30…30 and sat[6] 0.5–1.5 for red, yellow, green, cyan, blue, magenta (used in the 3D LUT).", serde_json::json!({"monitor": mon, "gain": {"type": "array", "items": {"type": "number"}}, "lift": {"type": "array", "items": {"type": "number"}}, "gamma": {"type": "number"}, "black": {"type": "number"}, "white": {"type": "number"}, "warm": {"type": "number"}, "tint": {"type": "number"}, "hue": {"type": "array", "items": {"type": "number"}}, "sat": {"type": "array", "items": {"type": "number"}}}), &["monitor"]),
+        t("set_correction", "Turn a monitor's calibration curves on, off (to compare) or restore the curves that were there before HUE.", serde_json::json!({"monitor": mon, "mode": {"type": "string", "enum": ["on", "off", "restore"]}}), &["monitor", "mode"]),
+        t("set_gamut_matching", "Turn Windows 11 hardware gamut matching (MHC2 profile) on or off for a wider-gamut monitor.", serde_json::json!({"monitor": mon, "on": {"type": "boolean"}}), &["monitor", "on"]),
+        t("set_backlight", "Set monitor backlight brightness via DDC/CI, 0–100.", serde_json::json!({"monitor": mon, "value": {"type": "integer", "minimum": 0, "maximum": 100}}), &["monitor", "value"]),
+    ])
+}
+
+impl App {
+    fn start_mcp(&mut self, ctx: &egui::Context) {
+        let (st, sh, mons, rig, q, ui) = (self.store.clone(), self.sh.clone(), self.mons.clone(), self.rig.clone(), self.mcpq.clone(), ctx.clone());
+        let h: hue::mcp::Handler = Arc::new(move |name, a| mcp_call(name, a, &st, &sh, &mons, &rig, &q, &ui));
+        match hue::mcp::Server::start(hue::mcp::PORT, mcp_tools(), h) {
+            Ok(s) => self.mcp = Some(s),
+            Err(e) => self.sh.lock().unwrap().log(if hue::i18n::en() { format!("MCP server did not start: {e}") } else { format!("MCP-сервер не запустился: {e}") }),
+        }
+    }
+    /// Команды агентов, которым нужен поток UI (запуск заданий, кривые).
+    fn mcp_pump(&mut self, ctx: &egui::Context) {
+        let cmds: Vec<_> = std::mem::take(&mut *self.mcpq.lock().unwrap());
+        for (c, a) in cmds {
+            let i = a["monitor"].as_u64().unwrap_or(0) as usize;
+            match c.as_str() {
+                "start_reference" => { if a["monitor"].is_u64() { self.refi = i } self.step = 1; self.start_reference(ctx) }
+                "start_match" => { self.cur = i; self.step = 2; if let Some(p) = a["precise"].as_bool() { self.store.lock().unwrap().precise_match = p } self.start_match(ctx, i) }
+                "verify" => { let tm = self.mons[i].clone(); self.job(ctx, tr("Проверка", "Check"), move |c, st| do_verify(c, st, i, &tm)) }
+                "measure_color" => {
+                    let rgb = [0, 1, 2].map(|k| a["rgb"][k].as_u64().unwrap_or(0).min(255) as u8);
+                    let tid = self.mons[i].id.clone();
+                    self.job(ctx, tr("Измерение для агента", "Measurement for the agent"), move |c, st| {
+                        c.armed = true;
+                        let corr = st.lock().unwrap().corr();
+                        let m = c.run(i, &[rgb], &corr, "MCP")?;
+                        let x = m.last().map(|m| m.xyz).unwrap_or_default();
+                        let s = st.lock().unwrap();
+                        let sc = s.targets.get(&tid).map(|t| t.scale).filter(|v| *v > 0.0).unwrap_or(1.0);
+                        let rw = s.reference.iter().find(|m| m.rgb == [255; 3]).map(|m| m.xyz.map(|v| v * sc));
+                        let exp = s.reference.iter().find(|r| r.rgb == rgb).map(|r| r.xyz)
+                            .or_else(|| Model::build(&s.reference, &|_, v| v).map(|r| r.forward(rgb.map(|v| v as f64 / 255.0)))).map(|e| e.map(|v| v * sc));
+                        let de = match (exp, rw) { (Some(e), Some(w)) => Some(de_xyz(e, x, w)), _ => None };
+                        let xy = xyz_to_xy(x);
+                        c.sh.lock().unwrap().mres = serde_json::json!({"monitor": i, "rgb": rgb, "xyz": x, "xyY": [xy[0], xy[1], x[1]], "expected_xyz": exp, "de2000": de, "time": now()});
+                        Ok(format!("RGB {rgb:?} → Y {:.1}{}", x[1], de.map(|d| format!(", ΔE {d:.2}")).unwrap_or_default()))
+                    });
+                }
+                "apply_manual" => { let c0 = self.cur; self.cur = i; self.visual_update(); self.set_ramp(i, 0); self.cur = c0; self.store.lock().unwrap().save() }
+                "set_correction" => self.set_ramp(i, match a["mode"].as_str() { Some("off") => 1, Some("restore") => 2, _ => 0 }),
+                _ => {}
+            }
+        }
+    }
+}
+
+fn mcp_idx(mons: &[Mon], a: &serde_json::Value) -> Result<usize, String> {
+    let i = a["monitor"].as_u64().ok_or("monitor: index from get_status is required")? as usize;
+    if i < mons.len() { Ok(i) } else { Err(format!("monitor {i} does not exist (0…{})", mons.len().saturating_sub(1))) }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn mcp_call(name: &str, a: &serde_json::Value, st: &Arc<Mutex<Store>>, sh: &Arc<Mutex<Sh>>, mons: &[Mon], rig: &Option<Arc<Mutex<Rig>>>, q: &Arc<Mutex<Vec<(String, serde_json::Value)>>>, ui: &egui::Context) -> Result<serde_json::Value, String> {
+    use serde_json::json;
+    let queue = |c: &str| { q.lock().unwrap().push((c.into(), a.clone())); ui.request_repaint(); };
+    let need_idle = || if sh.lock().unwrap().busy { Err("HUE is busy with another job: wait (poll get_status) or call stop".to_string()) } else { Ok(()) };
+    let show = || { #[cfg(windows)] tray::show(true); };
+    match name {
+        "get_status" => {
+            let s = st.lock().unwrap(); let h = sh.lock().unwrap();
+            let ms: Vec<_> = mons.iter().enumerate().map(|(i, m)| { let t = s.targets.get(&m.id); json!({
+                "index": i, "title": m.title, "id": m.id, "is_reference": m.id == s.ref_id, "matched": t.is_some(),
+                "result": t.and_then(|t| t.verdict.as_ref()).map(|v| json!({"grade": v.grade(), "mean_de": v.mean, "p95_de": v.p95, "max_de": v.max, "gray_de": v.gray_mean, "white_de": v.white_de})),
+                "gamut_gap_dxy": t.map(|t| t.gap), "gamut_matching_on": t.map(|t| t.gamut_on), "gamut_matching_available": t.map(|t| !t.gamut_icc.is_empty()),
+                "manual": t.map(|t| json!({"gain": t.manual.gain, "lift": t.manual.lift, "gamma": t.manual.gamma, "black": t.manual.black, "white": t.manual.white, "hue": t.manual.hue, "sat": t.manual.sat, "warm": t.warm, "tint": t.tint})),
+                "profile": t.map(|t| if t.gamut_on { t.gamut_icc.clone() } else { t.icc.clone() }) }) }).collect();
+            let n = h.log.len();
+            Ok(json!({"monitors": ms, "reference_measured": !s.reference.is_empty(),
+                "sensor_correction": s.sensor.as_ref().map(|c| json!({"age_days": days(c.date), "de_before": c.de_before, "de_after": c.de_after, "mode": c.mode})),
+                "busy": h.busy, "waiting_for_start": h.wait_go, "paused": h.paused, "status": h.status, "progress": h.progress,
+                "ambient_lux": h.lux, "last_measurement": h.mres, "log": h.log[n.saturating_sub(15)..]}))
+        }
+        "get_measurements" => {
+            let i = mcp_idx(mons, a)?; let s = st.lock().unwrap();
+            let t = s.targets.get(&mons[i].id);
+            let rows = |v: &[Meas]| v.iter().map(|m| json!({"rgb": m.rgb, "xyz": m.xyz})).collect::<Vec<_>>();
+            Ok(json!({"reference": rows(&s.reference), "final": t.map(|t| rows(&t.final_meas)), "scale": t.map(|t| t.scale),
+                "verify": t.and_then(|t| t.verdict.as_ref()).map(|v| v.rows.iter().map(|r| json!({"rgb": r.0, "expected": r.1, "measured": r.2, "de2000": r.3})).collect::<Vec<_>>())}))
+        }
+        "start_reference" | "verify" | "start_match" | "measure_color" => {
+            need_idle()?;
+            if name != "start_reference" { mcp_idx(mons, a)?; }
+            if name == "verify" && !st.lock().unwrap().targets.contains_key(&mons[mcp_idx(mons, a)?].id) { return Err("monitor is not matched yet: call start_match".into()) }
+            if name != "start_reference" && st.lock().unwrap().reference.is_empty() { return Err("no reference yet: call start_reference first".into()) }
+            show(); queue(name);
+            Ok(json!({"started": true, "note": if name == "measure_color" { "poll get_status → last_measurement" } else { "poll get_status; if waiting_for_start=true ask the user to place the sensor, then call press_start" }}))
+        }
+        "press_start" => { let mut h = sh.lock().unwrap(); if !h.wait_go { return Err("HUE is not waiting for Start".into()) } h.go = true; Ok(json!({"ok": true})) }
+        "pause" => { sh.lock().unwrap().paused = a["paused"].as_bool().unwrap_or(true); Ok(json!({"ok": true})) }
+        "stop" => { sh.lock().unwrap().stop = true; Ok(json!({"ok": true})) }
+        "set_manual" => {
+            let i = mcp_idx(mons, a)?;
+            {
+                let mut s = st.lock().unwrap();
+                let t = s.targets.get_mut(&mons[i].id).ok_or("monitor is not matched yet")?;
+                let f = |k: &str, lo: f64, hi: f64| a[k].as_f64().map(|v| v.clamp(lo, hi));
+                let arr = |k: &str, n: usize, lo: f64, hi: f64| a[k].as_array().filter(|v| v.len() == n).map(|v| v.iter().map(|x| x.as_f64().unwrap_or(0.0).clamp(lo, hi)).collect::<Vec<_>>());
+                let m = &mut t.manual;
+                if let Some(v) = arr("gain", 3, 0.8, 1.0) { m.gain = [v[0], v[1], v[2]] }
+                if let Some(v) = arr("lift", 3, 0.0, 0.05) { m.lift = [v[0], v[1], v[2]] }
+                if let Some(v) = arr("hue", 6, -30.0, 30.0) { m.hue.copy_from_slice(&v) }
+                if let Some(v) = arr("sat", 6, 0.5, 1.5) { m.sat.copy_from_slice(&v) }
+                if let Some(v) = f("gamma", 0.7, 1.4) { m.gamma = v }
+                if let Some(v) = f("black", 0.0, 0.1) { m.black = v }
+                if let Some(v) = f("white", 0.5, 1.0) { m.white = v }
+                if let Some(v) = f("warm", -1.0, 1.0) { t.warm = v }
+                if let Some(v) = f("tint", -1.0, 1.0) { t.tint = v }
+            }
+            queue("apply_manual");
+            Ok(json!({"applied": true, "note": "curves applied to the whole screen; hue/sat go to the 3D LUT. Use measure_color or verify to check."}))
+        }
+        "set_correction" => { mcp_idx(mons, a)?; queue("set_correction"); Ok(json!({"ok": true})) }
+        "set_gamut_matching" => {
+            let i = mcp_idx(mons, a)?; let on = a["on"].as_bool().unwrap_or(true);
+            let mut s = st.lock().unwrap();
+            let t = s.targets.get_mut(&mons[i].id).ok_or("monitor is not matched yet")?;
+            if on && t.gamut_icc.is_empty() { return Err("no gamut matrix for this monitor (its gamut is not wider than the reference, or it was matched by an older HUE): run start_match".into()) }
+            let p = if on { t.gamut_icc.clone() } else { t.icc.clone() };
+            #[cfg(windows)] hue::win::install_icc(std::path::Path::new(&p), &mons[i].device_id).map_err(|e| e.to_string())?;
+            let _ = &p;
+            t.gamut_on = on; s.save();
+            Ok(json!({"ok": true, "profile": p}))
+        }
+        "set_backlight" => {
+            let i = mcp_idx(mons, a)?; let v = a["value"].as_u64().ok_or("value 0–100 required")?.min(100) as u32;
+            set_backlight(rig, i, &mons[i].dev, v).map_err(|e| e.to_string())?;
+            Ok(json!({"ok": true, "value": v}))
+        }
+        _ => Err(format!("unknown tool {name}")),
+    }
+}
+
+impl App {
+    fn mcp_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        hint(ui, tr("Подключите Claude, Cursor или другого ИИ-агента: он увидит мониторы и результаты, сможет запускать измерения и подгонку и подкручивать поправки. Перед каждым замером он попросит вас повесить датчик.",
+            "Connect Claude, Cursor or another AI agent: it will see the monitors and results, run measurements and matching, and tune corrections. Before each measurement it will ask you to place the sensor."));
+        ui.add_space(8.0);
+        let on = self.mcp.is_some();
+        ui.horizontal(|ui| {
+            ui.label(mono(if on { tr("● Сервер работает", "● Server running") } else { tr("○ Сервер выключен", "○ Server off") }).color(if on { OK } else { MUTED }));
+            if !on && ui.button(tr("Включить", "Turn on")).clicked() { self.store.lock().unwrap().mcp = true; self.store.lock().unwrap().save(); self.start_mcp(ctx); }
+            if on { hint(ui, tr("(выключится после перезапуска, если снять галочку)", "(turns off after restart if unticked)")); }
+        });
+        let mut keep = self.store.lock().unwrap().mcp;
+        if ui.checkbox(&mut keep, tr("Запускать MCP-сервер вместе с HUE", "Start the MCP server with HUE")).changed() { let mut s = self.store.lock().unwrap(); s.mcp = keep; s.save(); }
+        ui.add_space(10.0);
+        let exe = std::env::current_exe().map(|p| p.to_string_lossy().replace('\\', "\\\\")).unwrap_or_else(|_| "hue.exe".into());
+        let port = self.mcp.as_ref().map(|s| s.port).unwrap_or(hue::mcp::PORT);
+        let cfg = format!("{{\n  \"mcpServers\": {{\n    \"hue\": {{\n      \"command\": \"{exe}\",\n      \"args\": [\"--mcp\"]\n    }}\n  }}\n}}");
+        let url = format!("http://127.0.0.1:{port}/mcp");
+        card(ui, |ui| {
+            ui.label(mono(tr("1. Claude Desktop / Cursor — добавьте в конфиг MCP", "1. Claude Desktop / Cursor — add to the MCP config")));
+            ui.add(egui::TextEdit::multiline(&mut cfg.as_str()).font(egui::TextStyle::Monospace).desired_rows(7).desired_width(f32::INFINITY));
+            if ui.button(tr("Скопировать конфиг", "Copy config")).clicked() { ctx.copy_text(cfg.clone()) }
+        });
+        ui.add_space(8.0);
+        card(ui, |ui| {
+            ui.label(mono(tr("2. Claude Code и клиенты с HTTP", "2. Claude Code and HTTP clients")));
+            let cmd = format!("claude mcp add --transport http hue {url}");
+            ui.add(egui::TextEdit::singleline(&mut cmd.as_str()).font(egui::TextStyle::Monospace).desired_width(f32::INFINITY));
+            ui.horizontal(|ui| {
+                if ui.button(tr("Скопировать команду", "Copy command")).clicked() { ctx.copy_text(cmd.clone()) }
+                if ui.button(tr("Скопировать адрес", "Copy URL")).clicked() { ctx.copy_text(url.clone()) }
+            });
+        });
+        ui.add_space(8.0);
+        hint(ui, tr("Безопасность: сервер слушает только этот компьютер (127.0.0.1), из сети и с сайтов он недоступен. Датчик агент только читает.",
+            "Security: the server listens on this computer only (127.0.0.1); it is not reachable from the network or from websites. The agent only reads the sensor."));
     }
 }

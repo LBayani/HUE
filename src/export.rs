@@ -22,7 +22,19 @@ fn vcgt_tag(v: &Vcgt) -> Vec<u8> {
 }
 
 /// ICC v2 профиль дисплея. model — измерения в калиброванном состоянии (вход = значения приложения).
-pub fn icc(desc: &str, model: &Model, vcgt: &Vcgt) -> Vec<u8> {
+pub fn icc(desc: &str, model: &Model, vcgt: &Vcgt) -> Vec<u8> { icc_mhc2(desc, model, vcgt, None) }
+
+/// Тег Microsoft MHC2: матрица XYZ→XYZ (3×4, построчно) + тождественные 1D LUT; мин./пик. яркость.
+fn mhc2_tag(m: &M3, min_nits: f64, max_nits: f64) -> Vec<u8> {
+    let mut t = b"MHC2\0\0\0\0".to_vec();
+    t.extend(2u32.to_be_bytes()); t.extend(s15(min_nits)); t.extend(s15(max_nits));
+    for off in [36u32, 84, 100, 116] { t.extend(off.to_be_bytes()) }
+    for r in m { for x in r { t.extend(s15(*x)) } t.extend(s15(0.0)) }
+    for _ in 0..3 { t.extend(b"sf32\0\0\0\0"); t.extend(s15(0.0)); t.extend(s15(1.0)); }
+    t
+}
+/// ICC v2 профиль; mhc2 = Some(матрица) — с тегом MHC2 для аппаратной подгонки охвата в Windows 11.
+pub fn icc_mhc2(desc: &str, model: &Model, vcgt: &Vcgt, mhc2: Option<&M3>) -> Vec<u8> {
     let w = model.white;
     let wn = w.map(|x| x / w[1]);
     let ad = bradford(wn, D50);
@@ -38,6 +50,8 @@ pub fn icc(desc: &str, model: &Model, vcgt: &Vcgt) -> Vec<u8> {
         (b"rTRC", curv_tag(&trc(0))), (b"gTRC", curv_tag(&trc(1))), (b"bTRC", curv_tag(&trc(2))),
         (b"lumi", xyz_tag([0.0, w[1], 0.0])), (b"vcgt", vcgt_tag(vcgt)),
     ];
+    let mut tags = tags;
+    if let Some(m) = mhc2 { tags.push((b"MHC2", mhc2_tag(m, model.black[1].max(0.01), w[1]))); }
     let mut off = 128 + 4 + 12 * tags.len();
     let mut dir = (tags.len() as u32).to_be_bytes().to_vec();
     let mut body = vec![];

@@ -291,3 +291,29 @@ mod manual_t {
         assert_eq!(hue_adjust([0.5, 0.5, 0.5], &m), [0.5, 0.5, 0.5]);
     }
 }
+
+/// Подгонка охвата (Windows MHC2). Возвращает матрицу A «линейный RGB приложения → линейный RGB панели»,
+/// при которой цель с текущими кривыми воспроизводит цвета эталона: A = Mt⁻¹ · s · Mref.
+/// target — модель цели, измеренная с загруженной VCGT; reference — модель эталона.
+pub fn gamut_matrix(reference: &Model, target: &Model, s: f64) -> Option<M3> {
+    let a = mm(&inv(&target.m)?, &reference.m.map(|r| r.map(|x| x * s)));
+    // белый должен остаться белым и не выйти за 1
+    let w = mul(&a, [1.0; 3]);
+    let k = w.iter().cloned().fold(0.0, f64::max).max(1e-9);
+    Some(if k > 1.0 { a.map(|r| r.map(|x| x / k)) } else { a })
+}
+/// Матрица для тега MHC2 (XYZ→XYZ): M = S · A · S⁻¹, S = sRGB→XYZ. Windows применяет S⁻¹·M·S к линейному sRGB.
+pub fn mhc2_matrix(a: &M3) -> M3 {
+    let s = rgb_to_xyz_matrix(SRGB, D65_XY);
+    mm(&mm(&s, a), &inv(&s).unwrap())
+}
+pub fn transpose(m: &M3) -> M3 { [0, 1, 2].map(|i| [0, 1, 2].map(|j| m[j][i])) }
+fn srgb_dec(v: f64) -> f64 { if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) } }
+fn srgb_enc(v: f64) -> f64 { let v = v.clamp(0.0, 1.0); if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 } }
+/// Как Windows применит матрицу MHC2 к цвету rgb (0…255) — для проверки и демо-режима.
+pub fn apply_mhc2(m: &M3, rgb: [u8; 3]) -> [u8; 3] {
+    let s = rgb_to_xyz_matrix(SRGB, D65_XY);
+    let lin = rgb.map(|c| srgb_dec(c as f64 / 255.0));
+    let o = mul(&inv(&s).unwrap(), mul(m, mul(&s, lin)));
+    o.map(|v| (srgb_enc(v) * 255.0).round() as u8)
+}
