@@ -75,7 +75,7 @@ fn interp(pts: &[(f64, f64)], x: f64) -> f64 {
     pts[pts.len() - 1].1
 }
 fn mono(mut p: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
-    p.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+    p.sort_by(|a, b| a.0.total_cmp(&b.0));
     p.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-9);
     for i in 1..p.len() { if p[i].1 < p[i - 1].1 { p[i].1 = p[i - 1].1 } }
     p
@@ -161,20 +161,30 @@ impl Verdict {
     }
 }
 /// Сравнение цели с эталоном (эталон масштабируется на s).
-pub fn verify(reference: &[Meas], target: &[Meas], s: f64) -> Verdict {
-    let rw = reference.iter().find(|m| m.rgb == [255; 3]).map(|m| m.xyz).unwrap_or(D65).map(|x| x * s);
+/// Ожидаемый XYZ патча rgb на цели: эталон × s, со сдвигом белой точки shift.
+/// Серые, которых нет в наборе эталона, интерполируются по шкале серого эталона.
+pub fn ref_expect(reference: &[Meas], rgb: [u8; 3], s: f64, shift: &M3) -> Option<V3> {
+    let x = reference.iter().find(|r| r.rgb == rgb).map(|r| r.xyz)
+        .or_else(|| (rgb[0] == rgb[1] && rgb[1] == rgb[2]).then(|| ref_gray(reference, rgb[0] as f64 / 255.0)))?;
+    Some(mul(shift, x).map(|v| v * s))
+}
+
+pub fn verify(reference: &[Meas], target: &[Meas], s: f64) -> Verdict { verify_shift(reference, target, s, &ID3) }
+const ID3: M3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+/// Проверка с учётом сдвига белой точки (ползунки «теплее/холоднее», «оттенок»).
+pub fn verify_shift(reference: &[Meas], target: &[Meas], s: f64, shift: &M3) -> Verdict {
+    let rw = ref_expect(reference, [255; 3], s, shift).unwrap_or(D65.map(|x| x * s));
     let mut rows = vec![];
     let mut gr = vec![];
     for t in target {
-        if let Some(r) = reference.iter().find(|r| r.rgb == t.rgb) {
-            let rx = r.xyz.map(|x| x * s);
+        if let Some(rx) = ref_expect(reference, t.rgb, s, shift) {
             let d = de_xyz(rx, t.xyz, rw);
             if t.rgb[0] == t.rgb[1] && t.rgb[1] == t.rgb[2] && t.rgb[0] >= 32 { gr.push(d) }
             rows.push((t.rgb, rx, t.xyz, d));
         }
     }
     let mut ds: Vec<f64> = rows.iter().map(|r| r.3).collect();
-    ds.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    ds.sort_by(|a, b| a.total_cmp(b));
     let n = ds.len().max(1) as f64;
     let tw = target.iter().find(|m| m.rgb == [255; 3]).map(|m| m.xyz).unwrap_or(rw);
     Verdict {
@@ -258,12 +268,31 @@ pub fn hue_adjust(rgb: [f64; 3], m: &Manual) -> [f64; 3] {
 }
 
 /// Насколько основные цвета цели отличаются от эталона: макс. Δxy по R/G/B.
+/// Насколько цели не хватает охвата: для каждого основного цвета эталона — нужный цели RGB;
+/// отрицательная доля значит, что этот цвет эталона вне охвата цели. 0 — охват цели покрывает эталон.
+pub fn gamut_shortfall(reference: &Model, target: &Model) -> f64 {
+    let Some(ti) = inv(&target.m) else { return 1.0 };
+    let a = mm(&ti, &reference.m);
+    (0..3).map(|j| { let col = [a[0][j], a[1][j], a[2][j]]; let mx = col.iter().cloned().fold(1e-9, f64::max); col.iter().map(|v| (-v / mx).max(0.0)).fold(0.0, f64::max) }).fold(0.0, f64::max)
+}
 pub fn primaries_gap(reference: &Model, target: &Model) -> f64 {
     (0..3).map(|i| {
         let a = xyz_to_xy([reference.m[0][i], reference.m[1][i], reference.m[2][i]]);
         let b = xyz_to_xy([target.m[0][i], target.m[1][i], target.m[2][i]]);
         (a[0] - b[0]).hypot(a[1] - b[1])
     }).fold(0.0, f64::max)
+}
+
+#[cfg(test)]
+mod gamut_t {
+    use super::*;
+    fn model(p: [[f64; 2]; 3]) -> Model { Model { m: rgb_to_xyz_matrix(p, D65_XY).map(|r| r.map(|x| x * 100.0)), black: [0.0; 3], curves: Default::default(), white: [95.0, 100.0, 108.9] } }
+    #[test]
+    fn wider_vs_narrower() {
+        let r = model(SRGB);
+        assert!(gamut_shortfall(&r, &model(P3)) < 0.005);
+        assert!(gamut_shortfall(&r, &model([[0.60, 0.34], [0.33, 0.55], [0.16, 0.10]])) > 0.05);
+    }
 }
 
 #[cfg(test)]

@@ -88,11 +88,12 @@ pub fn install_icc(path: &std::path::Path, device_id: &str) -> Result<()> {
     let p = w(&path.to_string_lossy());
     let name = w(&path.file_name().unwrap().to_string_lossy());
     let dev = w(device_id);
+    let err = |what: &str| { let e = std::io::Error::last_os_error(); if crate::i18n::en() { anyhow::anyhow!("{what}: {e}") } else { anyhow::anyhow!("{what}: {e}") } };
     unsafe {
-        if InstallColorProfileW(null(), p.as_ptr()) == 0 { (if crate::i18n::en() { bail!("InstallColorProfile failed") } else { bail!("InstallColorProfile не удался") }) }
-        WcsSetUsePerUserProfiles(dev.as_ptr(), CLASS_MONITOR, 1);
-        if WcsAssociateColorProfileWithDevice(WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER, name.as_ptr(), dev.as_ptr()) == 0 { (if crate::i18n::en() { bail!("Could not assign the profile to the monitor") } else { bail!("Не удалось назначить профиль монитору") }) }
-        WcsSetDefaultColorProfile(WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER, dev.as_ptr(), CPT_ICC, CPST_NONE, 0, name.as_ptr());
+        if InstallColorProfileW(null(), p.as_ptr()) == 0 { return Err(err(crate::i18n::tr("Windows не установил профиль (InstallColorProfile)", "Windows did not install the profile (InstallColorProfile)"))) }
+        if WcsSetUsePerUserProfiles(dev.as_ptr(), CLASS_MONITOR, 1) == 0 { return Err(err(crate::i18n::tr("Не удалось включить личные профили для монитора", "Could not enable per-user profiles for the monitor"))) }
+        if WcsAssociateColorProfileWithDevice(WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER, name.as_ptr(), dev.as_ptr()) == 0 { return Err(err(crate::i18n::tr("Не удалось назначить профиль монитору", "Could not assign the profile to the monitor"))) }
+        if WcsSetDefaultColorProfile(WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER, dev.as_ptr(), CPT_ICC, CPST_NONE, 0, name.as_ptr()) == 0 { return Err(err(crate::i18n::tr("Не удалось сделать профиль основным", "Could not make the profile the default"))) }
     }
     Ok(())
 }
@@ -117,5 +118,21 @@ pub fn place(title: &str, r: [i32; 4]) -> bool {
         let h = wmx::FindWindowW(null(), t.as_ptr());
         if h.is_null() { return false }
         wmx::SetWindowPos(h, wmx::HWND_TOPMOST, r[0], r[1], r[2], r[3], wmx::SWP_NOACTIVATE | wmx::SWP_SHOWWINDOW) != 0
+    }
+}
+
+/// `hue.exe --mcp`, запущенный вручную из консоли: GUI-программа не получает консоль сама — подключаемся к родительской.
+/// Если stdin/stdout уже переданы каналами (так запускает Claude Desktop), ничего не делаем.
+pub fn attach_console() {
+    use windows_sys::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
+    use windows_sys::Win32::System::Console::{AttachConsole, GetStdHandle, SetStdHandle, ATTACH_PARENT_PROCESS, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
+    unsafe {
+        let h = GetStdHandle(STD_INPUT_HANDLE);
+        if !h.is_null() && h != INVALID_HANDLE_VALUE { return }
+        if AttachConsole(ATTACH_PARENT_PROCESS) == 0 { return }
+        let open = |n: &str| { let w: Vec<u16> = n.encode_utf16().chain([0]).collect(); CreateFileW(w.as_ptr(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, std::ptr::null(), OPEN_EXISTING, 0, std::ptr::null_mut()) };
+        SetStdHandle(STD_INPUT_HANDLE, open("CONIN$"));
+        SetStdHandle(STD_OUTPUT_HANDLE, open("CONOUT$"));
     }
 }

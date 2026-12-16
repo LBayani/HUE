@@ -58,7 +58,7 @@ fn full_match_converges() {
     let p = icc("HUE test", &fin, &v);
     assert_eq!(u32::from_be_bytes([p[0], p[1], p[2], p[3]]) as usize, p.len());
     assert_eq!(&p[36..40], b"acsp");
-    assert_eq!(u32::from_be_bytes([p[128], p[129], p[130], p[131]]), 11);
+    assert_eq!(u32::from_be_bytes([p[128], p[129], p[130], p[131]]), 12);
     let refm = Model::build(&reference, &|_, x| x).unwrap();
     let c = cube(&refm, &fin, sc, 9);
     assert_eq!(c.lines().count(), 2 + 729);
@@ -99,7 +99,7 @@ fn gamut_correction_wide_monitor() {
     // эталон sRGB; цель — широкий охват (как P3+), уже с подогнанными кривыми
     let reference = synth_reference(&patchset("standard"), 120.0);
     let refm = Model::build(&reference, &|_, x| x).unwrap();
-    let mut d = VDisplay::new([[0.69, 0.30], [0.22, 0.72], [0.15, 0.045]], D65_XY, 160.0, [2.2; 3], 0.1);
+    let d = VDisplay::new([[0.69, 0.30], [0.22, 0.72], [0.15, 0.045]], D65_XY, 160.0, [2.2; 3], 0.1);
     let mut s = VSensor::aged(); s.err = ID;
     let ramp = gray_ramp(11);
     let native = Model::build(&measure(&d, &mut s, &ramp, &vcgt_identity(), &ID), &|_, v| v).unwrap();
@@ -125,12 +125,12 @@ fn gamut_correction_wide_monitor() {
     assert!(before > 4.0 && after < 2.0 && after < before / 3.0, "before {before} after {after}");
     // ICC с тегом MHC2 собирается и имеет 12 тегов
     let p = icc_mhc2("t", &fin, &v, Some(&m));
-    assert_eq!(u32::from_be_bytes([p[128], p[129], p[130], p[131]]), 12);
-    assert!(p.windows(4).any(|w| w == b"MHC2") && p.windows(4).filter(|w| *w == b"sf32").count() == 3);
-    // в MHC2 лежат кривые, vcgt — тождественный
+    assert_eq!(u32::from_be_bytes([p[128], p[129], p[130], p[131]]), 13);
+    assert!(p.windows(4).any(|w| w == b"MHC2") && p.windows(4).filter(|w| *w == b"sf32").count() == 4);
+    // 3 LUT в MHC2 + тег chad; в MHC2 лежат кривые, vcgt — тождественный
     let i = p.windows(8).position(|w| w == b"MHC2\0\0\0\0").unwrap();
     assert_eq!(u32::from_be_bytes(p[i + 8..i + 12].try_into().unwrap()), 256);
     let l = i + 84 + 8 + 4 * 255; let last = u32::from_be_bytes(p[l..l + 4].try_into().unwrap()) as f64 / 65536.0;
     assert!((last - v[0][255] as f64 / 65535.0).abs() < 1e-3);
-    d.black = [0.0; 3];
+
 }

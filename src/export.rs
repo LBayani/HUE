@@ -21,6 +21,20 @@ fn vcgt_tag(v: &Vcgt) -> Vec<u8> {
     for ch in v { for x in ch { t.extend(x.to_be_bytes()) } } t
 }
 
+fn sf32_tag(m: &M3) -> Vec<u8> { let mut t = b"sf32\0\0\0\0".to_vec(); for r in m { for x in r { t.extend(s15(*x)) } } t }
+/// Дата для заголовка ICC (UTC): год, месяц, день, час, минута, секунда — по 2 байта.
+fn icc_date(secs: u64) -> [u8; 12] {
+    let days = (secs / 86400) as i64; let tod = secs % 86400;
+    // civil_from_days (Howard Hinnant)
+    let z = days + 719468; let era = z.div_euclid(146097); let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365; let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153; let d = doy - (153 * mp + 2) / 5 + 1; let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
+    let mut o = [0u8; 12];
+    for (i, v) in [y as u64, m as u64, d as u64, tod / 3600, tod % 3600 / 60, tod % 60].iter().enumerate() { o[i * 2..i * 2 + 2].copy_from_slice(&(*v as u16).to_be_bytes()) }
+    o
+}
+
 /// ICC v2 профиль дисплея. model — измерения в калиброванном состоянии (вход = значения приложения).
 pub fn icc(desc: &str, model: &Model, vcgt: &Vcgt) -> Vec<u8> { icc_mhc2(desc, model, vcgt, None) }
 
@@ -43,6 +57,10 @@ pub fn icc_mhc2(desc: &str, model: &Model, vcgt: &Vcgt, mhc2: Option<&M3>) -> Ve
     let wn = w.map(|x| x / w[1]);
     let ad = bradford(wn, D50);
     let pr: Vec<V3> = (0..3).map(|i| mul(&ad, [model.m[0][i] / w[1], model.m[1][i] / w[1], model.m[2][i] / w[1]])).collect();
+    // колоранты нормируются так, чтобы R+G+B давали ровно D50 (иначе в Photoshop/Chrome/LittleCMS сдвинется белый)
+    let pm: M3 = [0, 1, 2].map(|r| [pr[0][r], pr[1][r], pr[2][r]]);
+    let k = inv(&pm).map(|i| mul(&i, D50)).unwrap_or([1.0; 3]);
+    let pr: Vec<V3> = (0..3).map(|i| pr[i].map(|x| x * k[i])).collect();
     let trc = |ch: usize| -> Vec<f64> {
         let mx = model.max_c(ch).max(1e-9);
         (0..256).map(|i| { let mut x = [0.0; 3]; x[ch] = i as f64 / 255.0; let c = model.forward(x);
@@ -50,7 +68,7 @@ pub fn icc_mhc2(desc: &str, model: &Model, vcgt: &Vcgt, mhc2: Option<&M3>) -> Ve
     };
     let tags: Vec<(&[u8; 4], Vec<u8>)> = vec![
         (b"desc", desc_tag(desc)), (b"cprt", text_tag("No copyright, HUE MonitorMatch")),
-        (b"wtpt", xyz_tag(D50)), (b"rXYZ", xyz_tag(pr[0])), (b"gXYZ", xyz_tag(pr[1])), (b"bXYZ", xyz_tag(pr[2])),
+        (b"wtpt", xyz_tag(wn)), (b"chad", sf32_tag(&ad)), (b"rXYZ", xyz_tag(pr[0])), (b"gXYZ", xyz_tag(pr[1])), (b"bXYZ", xyz_tag(pr[2])),
         (b"rTRC", curv_tag(&trc(0))), (b"gTRC", curv_tag(&trc(1))), (b"bTRC", curv_tag(&trc(2))),
         (b"lumi", xyz_tag([0.0, w[1], 0.0])), (b"vcgt", vcgt_tag(if mhc2.is_some() { &ident } else { vcgt })),
     ];
@@ -69,7 +87,7 @@ pub fn icc_mhc2(desc: &str, model: &Model, vcgt: &Vcgt, mhc2: Option<&M3>) -> Ve
     h[0..4].copy_from_slice(&(off as u32).to_be_bytes());
     h[8..12].copy_from_slice(&[2, 0x10, 0, 0]);
     h[12..16].copy_from_slice(b"mntr"); h[16..20].copy_from_slice(b"RGB "); h[20..24].copy_from_slice(b"XYZ ");
-    h[24..36].copy_from_slice(&[0x07, 0xEA, 0, 12, 0, 12, 0, 0, 0, 0, 0, 0]);
+    h[24..36].copy_from_slice(&icc_date(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)));
     h[36..40].copy_from_slice(b"acsp"); h[40..44].copy_from_slice(b"MSFT");
     for (i, x) in D50.iter().enumerate() { h[68 + i * 4..72 + i * 4].copy_from_slice(&s15(*x)) }
     h.extend(dir); h.extend(body); h
@@ -115,3 +133,22 @@ pub fn parse_edid(b: &[u8]) -> Option<Edid> {
     Some(e)
 }
 impl Edid { pub fn id(&self) -> String { format!("{}{:04X}_{}", self.mfg, self.product, if self.serial_str.is_empty() { self.serial.to_string() } else { self.serial_str.clone() }) } }
+
+#[cfg(test)]
+mod icc_t {
+    use super::*;
+    #[test]
+    fn date_and_colorants() {
+        assert_eq!(&icc_date(1797379200)[..6], &[0x07, 0xEA, 0, 12, 0, 16]); // 2026-12-16
+        let m = Model { m: rgb_to_xyz_matrix(SRGB, D65_XY).map(|r| r.map(|x| x * 120.0)), black: [0.1; 3], curves: Default::default(), white: xy_to_xyz(D65_XY, 120.1) };
+        let p = icc("t", &m, &crate::fit::vcgt_identity());
+        let tag = |sig: &[u8; 4]| { let n = u32::from_be_bytes(p[128..132].try_into().unwrap()) as usize;
+            (0..n).map(|i| &p[132 + i * 12..144 + i * 12]).find(|e| &e[..4] == sig).map(|e| u32::from_be_bytes(e[4..8].try_into().unwrap()) as usize).unwrap() };
+        let xyz = |o: usize| [0, 1, 2].map(|i| i32::from_be_bytes(p[o + 8 + i * 4..o + 12 + i * 4].try_into().unwrap()) as f64 / 65536.0);
+        let sum = [0, 1, 2].map(|i| xyz(tag(b"rXYZ"))[i] + xyz(tag(b"gXYZ"))[i] + xyz(tag(b"bXYZ"))[i]);
+        for i in 0..3 { assert!((sum[i] - D50[i]).abs() < 2e-4, "{sum:?}") }
+        let wt = xyz(tag(b"wtpt"));
+        assert!((wt[0] - 0.9505).abs() < 2e-3 && (wt[1] - 1.0).abs() < 1e-4, "{wt:?}");
+        assert!(p.windows(4).any(|w| w == b"chad"));
+    }
+}

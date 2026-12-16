@@ -83,6 +83,7 @@ body.measure #bar{display:block}
       <li><div data-t="s2"></div></li>
       <li><div data-t="s3"></div></li>
     </ol>
+    <p id="nolock" class="hint hidden" data-t="nolock"></p>
     <div class="status" id="st"><span class="dot"></span><span id="st-t"></span></div>
   </section>
   <p id="s-wait" class="hint hidden" data-t="wait"></p>
@@ -100,7 +101,8 @@ const T={
   wait:"Положите датчик в круг и нажмите «Пуск» на компьютере",
   done:"Готово",done2:"Датчик откалиброван по этому экрану. Можно снять его и закрыть страницу.",
   stop:"Измерение остановлено",stop2:"Запустите калибровку на компьютере ещё раз, когда будете готовы.",
-  off:"Страница выключена",off2:"Включите веб-эталон в программе HUE на компьютере."},
+  off:"Страница выключена",off2:"Включите веб-эталон в программе HUE на компьютере.",
+  nolock:"Этот браузер не может запретить экрану гаснуть по обычному http. На iPhone/iPad: Настройки → Экран и яркость → Автоблокировка → Никогда (на время калибровки)."},
  en:{lab:"Web reference · HUE",title:"Reference screen for the sensor",
   s1:"Turn off True Tone, Night Shift and auto-brightness. <span>On a Mac, also “Automatically adjust brightness”.</span>",
   s2:"Set brightness to 70–80% and leave it until the end.",
@@ -109,7 +111,8 @@ const T={
   wait:"Lay the sensor in the circle and press “Start” on the PC",
   done:"Done",done2:"The sensor is calibrated against this screen. You can lift it off and close the page.",
   stop:"Measurement stopped",stop2:"Start the calibration on the PC again when you are ready.",
-  off:"Page is off",off2:"Turn on the web reference in HUE on your PC."}};
+  off:"Page is off",off2:"Turn on the web reference in HUE on your PC.",
+  nolock:"This browser cannot keep the screen awake over plain http. On iPhone/iPad: Settings → Display & Brightness → Auto-Lock → Never (while calibrating)."}};
 let lang=localStorage.getItem('hue-lang')||null, srvLang='ru', seq=-1, phase='idle', online=false;
 const $=s=>document.querySelector(s);
 function L(){return lang||srvLang}
@@ -127,7 +130,7 @@ function show(p,rgb){
   pulse.style.display=(p==='done')?'none':'';document.querySelector('#target .cross').style.display=(p==='done')?'none':'';check.style.display=(p==='done')?'block':'none';
   $('#target').classList.toggle('hidden',p==='stopped'||p==='off');
 }
-let lock=null;async function wake(){try{lock=await navigator.wakeLock.request('screen')}catch(e){}}
+let lock=null;async function wake(){try{lock=await navigator.wakeLock.request('screen')}catch(e){}if(!lock){const n=document.getElementById('nolock');if(n)n.classList.remove('hidden')}}
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')wake()});wake();
 async function tick(){
   try{const r=await fetch('/c',{cache:'no-store'});const j=await r.json();

@@ -56,6 +56,7 @@ impl VDisplay {
         VDisplay { m, gamma, black: xy_to_xyz(white, black_y) }
     }
     pub fn reference() -> Self { Self::new(SRGB, D65_XY, 120.0, [2.16; 3], 0.12) }
+    #[allow(clippy::approx_constant)] // 0.318 — координата белой точки, а не 1/π
     pub fn sample(i: usize) -> Self {
         let p = [[0.655, 0.335], [0.31, 0.62], [0.152, 0.055]];
         let w = [[0.305, 0.325], [0.318, 0.335], [0.300, 0.318]][i % 3];

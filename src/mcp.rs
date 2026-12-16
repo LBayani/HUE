@@ -62,21 +62,49 @@ fn serve(mut s: TcpStream, tools: &Value, h: &Handler) -> std::io::Result<()> {
     let mut r = BufReader::new(s.try_clone()?);
     let mut line = String::new();
     r.read_line(&mut line)?;
-    let (mut len, mut origin) = (0usize, String::new());
+    let (mut len, mut origin, mut ctype, mut chunked) = (0usize, None::<String>, String::new(), false);
     loop {
         let mut hl = String::new();
         if r.read_line(&mut hl)? == 0 || hl.trim().is_empty() { break }
         let (k, v) = hl.split_once(':').unwrap_or(("", ""));
-        match k.trim().to_ascii_lowercase().as_str() { "content-length" => len = v.trim().parse().unwrap_or(0), "origin" => origin = v.trim().into(), _ => {} }
+        let v = v.trim();
+        match k.trim().to_ascii_lowercase().as_str() {
+            "content-length" => len = v.parse().unwrap_or(0),
+            "origin" => origin = Some(v.to_ascii_lowercase()),
+            "content-type" => ctype = v.to_ascii_lowercase(),
+            "transfer-encoding" => chunked = v.to_ascii_lowercase().contains("chunked"),
+            _ => {}
+        }
     }
-    // защита от DNS-rebinding: веб-страницы с чужих сайтов не допускаются
-    if !origin.is_empty() && !["http://localhost", "http://127.0.0.1", "null"].iter().any(|o| origin.starts_with(o)) { return reply(&mut s, "403 Forbidden", "{}") }
+    // Защита от сайтов в браузере: запросы с чужим Origin (и «null» из песочницы) отклоняются,
+    // а Content-Type должен быть application/json — такой запрос браузер не пошлёт без CORS-разрешения.
+    if let Some(o) = &origin { if !origin_ok(o) { return reply(&mut s, "403 Forbidden", "{}") } }
     if !line.starts_with("POST /mcp") { return reply(&mut s, "405 Method Not Allowed", "{}") }
-    let mut body = vec![0; len.min(1 << 20)];
-    r.read_exact(&mut body)?;
+    if !ctype.starts_with("application/json") { return reply(&mut s, "415 Unsupported Media Type", "{}") }
+    let body = if chunked { read_chunked(&mut r)? } else { let mut b = vec![0; len.min(1 << 20)]; r.read_exact(&mut b)?; b };
     let Ok(msg) = serde_json::from_slice::<Value>(&body) else { return reply(&mut s, "400 Bad Request", r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"parse error"}}"#) };
     let out = if let Some(a) = msg.as_array() { let v: Vec<Value> = a.iter().filter_map(|m| rpc(m, tools, h)).collect(); if v.is_empty() { None } else { Some(Value::Array(v)) } } else { rpc(&msg, tools, h) };
     match out { Some(v) => reply(&mut s, "200 OK", &v.to_string()), None => reply(&mut s, "202 Accepted", "") }
+}
+
+/// Разрешены только страницы с этого же компьютера: http(s)://localhost или 127.0.0.1, с портом или без.
+pub fn origin_ok(o: &str) -> bool {
+    let rest = o.strip_prefix("http://").or_else(|| o.strip_prefix("https://"));
+    let Some(rest) = rest else { return false };
+    let host = rest.split('/').next().unwrap_or("");
+    let host = host.rsplit_once(':').filter(|(_, p)| p.chars().all(|c| c.is_ascii_digit())).map(|(h, _)| h).unwrap_or(host);
+    matches!(host, "localhost" | "127.0.0.1" | "[::1]")
+}
+fn read_chunked(r: &mut impl BufRead) -> std::io::Result<Vec<u8>> {
+    let mut out = vec![];
+    loop {
+        let mut l = String::new();
+        r.read_line(&mut l)?;
+        let n = usize::from_str_radix(l.trim().split(';').next().unwrap_or("0"), 16).unwrap_or(0);
+        if n == 0 || out.len() + n > 1 << 20 { let mut t = String::new(); let _ = r.read_line(&mut t); return Ok(out) }
+        let mut b = vec![0; n]; r.read_exact(&mut b)?; out.extend(b);
+        let mut crlf = [0u8; 2]; r.read_exact(&mut crlf)?;
+    }
 }
 
 /// POST одного сообщения на локальный сервер; Ok(None) — 202 без тела.
@@ -101,7 +129,7 @@ pub fn stdio_bridge(port: u16) {
         let mut res = post(port, &line);
         if res.is_err() && !launched {
             launched = true;
-            if let Ok(exe) = std::env::current_exe() { let _ = std::process::Command::new(exe).arg("--tray").spawn(); }
+            if let Ok(exe) = std::env::current_exe() { let _ = std::process::Command::new(exe).args(["--tray", "--mcp-server"]).spawn(); }
             for _ in 0..60 { std::thread::sleep(Duration::from_millis(500)); res = post(port, &line); if res.is_ok() { break } }
         }
         match res {
@@ -133,5 +161,19 @@ mod tests {
         assert!(c["result"]["content"][0]["text"].as_str().unwrap().contains('5'));
         let e: Value = serde_json::from_str(&post(s.port, r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"x"}}"#).unwrap().unwrap()).unwrap();
         assert_eq!(e["result"]["isError"], true);
+        // чужие сайты и неверный тип содержимого отклоняются
+        for (o, ct, code) in [("http://localhost.evil.com", "application/json", "403"), ("null", "application/json", "403"), ("http://127.0.0.1:3000", "text/plain", "415"), ("http://localhost:5173", "application/json", "200")] {
+            let mut t = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
+            let b = r#"{"jsonrpc":"2.0","id":5,"method":"ping"}"#;
+            write!(t, "POST /mcp HTTP/1.1\r\nOrigin: {o}\r\nContent-Type: {ct}\r\nContent-Length: {}\r\n\r\n{b}", b.len()).unwrap();
+            let mut resp = String::new(); let _ = t.read_to_string(&mut resp);
+            assert!(resp.starts_with(&format!("HTTP/1.1 {code}")), "{o}: {resp}");
+        }
+        // chunked
+        let mut t = TcpStream::connect(("127.0.0.1", s.port)).unwrap();
+        let b = r#"{"jsonrpc":"2.0","id":6,"method":"ping"}"#;
+        write!(t, "POST /mcp HTTP/1.1\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{b}\r\n0\r\n\r\n", b.len()).unwrap();
+        let mut resp = String::new(); let _ = t.read_to_string(&mut resp);
+        assert!(resp.contains("\"id\":6"), "{resp}");
     }
 }
