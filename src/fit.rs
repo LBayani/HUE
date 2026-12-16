@@ -193,3 +193,101 @@ pub fn synth_reference(set: &[[u8; 3]], yw: f64) -> Vec<Meas> {
     let k = xy_to_xyz(D65_XY, yw / 1000.0);
     set.iter().map(|&rgb| { let t = truth_xyz(rgb, SRGB, 2.2, yw - k[1]); let x = [0, 1, 2].map(|i| t[i] + k[i]); Meas { rgb, raw: x, xyz: x } }).collect()
 }
+
+/// Ручная доводка поверх автоматической подгонки.
+/// Кривые (gain/lift/gamma/black/white) действуют на весь экран через VCGT;
+/// оттенки и насыщенность основных цветов (hue/sat) — только в 3D LUT.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Manual {
+    /// Баланс в светах R/G/B (1 = без изменений).
+    pub gain: [f64; 3],
+    /// Баланс в тенях R/G/B (подъём чёрного по каналу, 0…0.1).
+    pub lift: [f64; 3],
+    /// Контраст средних тонов: >1 — темнее середина, <1 — светлее.
+    pub gamma: f64,
+    /// Общий подъём чёрного (0…0.1).
+    pub black: f64,
+    /// Яркость белого (0.5…1).
+    pub white: f64,
+    /// Сдвиг оттенка, градусы, для R, Y, G, C, B, M.
+    pub hue: [f64; 6],
+    /// Насыщенность, множитель−1, для R, Y, G, C, B, M.
+    pub sat: [f64; 6],
+}
+impl Default for Manual {
+    fn default() -> Self { Manual { gain: [1.0; 3], lift: [0.0; 3], gamma: 1.0, black: 0.0, white: 1.0, hue: [0.0; 6], sat: [0.0; 6] } }
+}
+impl Manual { pub fn curves_default(&self) -> bool { self.gain == [1.0; 3] && self.lift == [0.0; 3] && self.gamma == 1.0 && self.black == 0.0 && self.white == 1.0 } }
+
+/// Применить ручные кривые к VCGT: y = lo + (hi − lo) · base(x)^γ.
+pub fn apply_manual(v: &Vcgt, m: &Manual) -> Vcgt {
+    let mut o = *v;
+    for ch in 0..3 {
+        let lo = (m.black + m.lift[ch]).clamp(0.0, 0.3);
+        let hi = (m.white * m.gain[ch]).clamp(lo + 0.05, 1.0);
+        for i in 0..256 {
+            let y = v[ch][i] as f64 / 65535.0;
+            o[ch][i] = ((lo + (hi - lo) * y.powf(m.gamma.clamp(0.5, 2.0))) * 65535.0).round().clamp(0.0, 65535.0) as u16;
+        }
+        for i in 1..256 { if o[ch][i] < o[ch][i - 1] { o[ch][i] = o[ch][i - 1] } }
+    }
+    o
+}
+
+/// Сдвиг оттенка/насыщенности основных и вторичных цветов (для 3D LUT). rgb в 0…1.
+pub fn hue_adjust(rgb: [f64; 3], m: &Manual) -> [f64; 3] {
+    if m.hue == [0.0; 6] && m.sat == [0.0; 6] { return rgb }
+    let [r, g, b] = rgb;
+    let (mx, mn) = (r.max(g).max(b), r.min(g).min(b));
+    let c = mx - mn;
+    if c < 1e-6 { return rgb }
+    let mut h = if mx == r { 60.0 * ((g - b) / c).rem_euclid(6.0) } else if mx == g { 60.0 * ((b - r) / c + 2.0) } else { 60.0 * ((r - g) / c + 4.0) };
+    let mut s = c / mx;
+    // треугольные веса вокруг 0/60/120/180/240/300°
+    let w = |k: usize| { let d = ((h - 60.0 * k as f64 + 180.0).rem_euclid(360.0) - 180.0).abs(); (1.0 - d / 60.0).max(0.0) };
+    let (mut dh, mut ds) = (0.0, 0.0);
+    for k in 0..6 { let wk = w(k); dh += wk * m.hue[k]; ds += wk * m.sat[k]; }
+    h = (h + dh).rem_euclid(360.0);
+    s = (s * (1.0 + ds)).clamp(0.0, 1.0);
+    let v = mx;
+    let cc = v * s;
+    let x = cc * (1.0 - ((h / 60.0).rem_euclid(2.0) - 1.0).abs());
+    let (r1, g1, b1) = match (h / 60.0) as i32 { 0 => (cc, x, 0.0), 1 => (x, cc, 0.0), 2 => (0.0, cc, x), 3 => (0.0, x, cc), 4 => (x, 0.0, cc), _ => (cc, 0.0, x) };
+    let k = v - cc;
+    [r1 + k, g1 + k, b1 + k]
+}
+
+/// Насколько основные цвета цели отличаются от эталона: макс. Δxy по R/G/B.
+pub fn primaries_gap(reference: &Model, target: &Model) -> f64 {
+    (0..3).map(|i| {
+        let a = xyz_to_xy([reference.m[0][i], reference.m[1][i], reference.m[2][i]]);
+        let b = xyz_to_xy([target.m[0][i], target.m[1][i], target.m[2][i]]);
+        (a[0] - b[0]).hypot(a[1] - b[1])
+    }).fold(0.0, f64::max)
+}
+
+#[cfg(test)]
+mod manual_t {
+    use super::*;
+    #[test]
+    fn manual_curves() {
+        let id = vcgt_identity();
+        assert_eq!(apply_manual(&id, &Manual::default()), id);
+        let m = Manual { black: 0.05, white: 0.8, ..Default::default() };
+        let v = apply_manual(&id, &m);
+        assert!((v[0][0] as f64 / 65535.0 - 0.05).abs() < 1e-3 && (v[1][255] as f64 / 65535.0 - 0.8).abs() < 1e-3);
+        let g = Manual { gain: [0.9, 1.0, 1.0], ..Default::default() };
+        assert!(apply_manual(&id, &g)[0][255] < 60000);
+    }
+    #[test]
+    fn hue_shift() {
+        let d = Manual::default();
+        assert_eq!(hue_adjust([0.2, 0.3, 0.9], &d), [0.2, 0.3, 0.9]);
+        // синий → в сторону голубого (+оттенок у B уменьшает угол к 180°)
+        let m = Manual { hue: [0.0, 0.0, 0.0, 0.0, -20.0, 0.0], ..Default::default() };
+        let o = hue_adjust([0.0, 0.0, 1.0], &m);
+        assert!(o[1] > 0.2 && o[0] < 0.01 && (o[2] - 1.0).abs() < 1e-9, "{o:?}");
+        // серый не меняется
+        assert_eq!(hue_adjust([0.5, 0.5, 0.5], &m), [0.5, 0.5, 0.5]);
+    }
+}

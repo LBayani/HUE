@@ -58,12 +58,14 @@ pub fn icc(desc: &str, model: &Model, vcgt: &Vcgt) -> Vec<u8> {
 }
 
 /// 3D LUT эталон→цель: RGB эталона → RGB цели (вход приложения, VCGT загружена).
-pub fn cube(refm: &Model, tgt: &Model, s: f64, n: usize) -> String {
+pub fn cube(refm: &Model, tgt: &Model, s: f64, n: usize) -> String { cube_m(refm, tgt, s, n, &crate::fit::Manual::default()) }
+/// 3D LUT с ручной коррекцией оттенков (применяется к входному цвету).
+pub fn cube_m(refm: &Model, tgt: &Model, s: f64, n: usize, man: &crate::fit::Manual) -> String {
     let mi = inv(&tgt.m).unwrap();
     let mut o = format!("TITLE \"HUE ref->target\"\nLUT_3D_SIZE {n}\n");
     for b in 0..n { for g in 0..n { for r in 0..n {
         let f = |x: usize| x as f64 / (n - 1) as f64;
-        let x = refm.forward([f(r), f(g), f(b)]).map(|v| v * s);
+        let x = refm.forward(crate::fit::hue_adjust([f(r), f(g), f(b)], man)).map(|v| v * s);
         let c = mul(&mi, [0, 1, 2].map(|k| x[k] - tgt.black[k]));
         let o3 = [0, 1, 2].map(|ch| tgt.inverse(ch, c[ch].max(0.0)));
         o += &format!("{:.6} {:.6} {:.6}\n", o3[0], o3[1], o3[2]);

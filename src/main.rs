@@ -33,11 +33,11 @@ fn data_dir() -> PathBuf {
 #[derive(Serialize, Deserialize, Clone, Default)]
 struct SensorCorr { #[serde(default)] per_patch: Vec<([u8; 3], f64, f64, f64)>, m: M3, date: u64, ref_id: String, de_before: f64, de_after: f64, gamma: f64, mode: String }
 #[derive(Serialize, Deserialize, Clone, Default)]
-struct Target { vcgt: Vec<Vec<u16>>, backup: Vec<Vec<u16>>, scale: f64, ramp_meas: Vec<Meas>, ramp_vcgt: Vec<Vec<u16>>, warm: f64, tint: f64, verdict: Option<Verdict>, icc: String, date: u64 }
+struct Target { #[serde(default)] manual: Manual, #[serde(default)] gap: f64, #[serde(default)] final_meas: Vec<Meas>, vcgt: Vec<Vec<u16>>, backup: Vec<Vec<u16>>, scale: f64, ramp_meas: Vec<Meas>, ramp_vcgt: Vec<Vec<u16>>, warm: f64, tint: f64, verdict: Option<Verdict>, icc: String, date: u64 }
 #[derive(Serialize, Deserialize, Clone)]
-struct Store { #[serde(default)] winphys: HashMap<String, [i32; 4]>, #[serde(default)] lang: Option<String>, #[serde(default)] synth_ref: bool, #[serde(default)] synth_nits: f64, #[serde(default)] winpos: HashMap<String, [f32; 2]>, #[serde(default)] bright: Bright, #[serde(default)] precise: bool, #[serde(default)] win: HashMap<String, [f32; 2]>, sensor: Option<SensorCorr>, reference: Vec<Meas>, ref_id: String, ref_date: u64, passport: String, targets: HashMap<String, Target>, patch_mm: f64, delay_ms: u64, primaries: String, iters: usize }
+struct Store { #[serde(default)] precise_match: bool, #[serde(default)] winphys: HashMap<String, [i32; 4]>, #[serde(default)] lang: Option<String>, #[serde(default)] synth_ref: bool, #[serde(default)] synth_nits: f64, #[serde(default)] winpos: HashMap<String, [f32; 2]>, #[serde(default)] bright: Bright, #[serde(default)] precise: bool, #[serde(default)] win: HashMap<String, [f32; 2]>, sensor: Option<SensorCorr>, reference: Vec<Meas>, ref_id: String, ref_date: u64, passport: String, targets: HashMap<String, Target>, patch_mm: f64, delay_ms: u64, primaries: String, iters: usize }
 impl Default for Store {
-    fn default() -> Self { Store { winphys: HashMap::new(), lang: None, synth_ref: false, synth_nits: 120.0, winpos: HashMap::new(), bright: Bright::default(), precise: false, win: HashMap::new(), sensor: None, reference: vec![], ref_id: String::new(), ref_date: 0, targets: HashMap::new(), patch_mm: 140.0, delay_ms: 150, primaries: "sRGB".into(), iters: 3,
+    fn default() -> Self { Store { precise_match: false, winphys: HashMap::new(), lang: None, synth_ref: false, synth_nits: 120.0, winpos: HashMap::new(), bright: Bright::default(), precise: false, win: HashMap::new(), sensor: None, reference: vec![], ref_id: String::new(), ref_date: 0, targets: HashMap::new(), patch_mm: 140.0, delay_ms: 150, primaries: "sRGB".into(), iters: 3,
         passport: hue::i18n::tr("PA279CRV: Preset sRGB, яркость 50, контраст 80, 6500K, Gamma 2.2, вход Full, Gain не трогать", "PA279CRV: Preset sRGB, brightness 50, contrast 80, 6500K, Gamma 2.2, input Full, do not touch Gain").into() } }
 }
 impl Store {
@@ -185,15 +185,17 @@ fn do_reference(c: &mut Ctx, st: &Arc<Mutex<Store>>, ri: usize, rid: &str) -> Re
     Ok((if hue::i18n::en() { format!("white luminance {:.0} cd/m²", w[1]) } else { format!("яркость белого {:.0} кд/м²", w[1]) }))
 }
 fn do_match(c: &mut Ctx, st: &Arc<Mutex<Store>>, ti: usize, tm: &Mon, rname: &str) -> Result<String> {
-    let (corr, reference, iters) = { let s = st.lock().unwrap(); (s.corr(), s.reference.clone(), s.iters) };
+    let (corr, reference, iters, precise) = { let s = st.lock().unwrap(); (s.corr(), s.reference.clone(), if s.precise_match { s.iters.max(5) } else { s.iters }, s.precise_match) };
+    let man = st.lock().unwrap().targets.get(&tm.id).map(|t| t.manual.clone()).unwrap_or_default();
     if reference.is_empty() { return Err((if hue::i18n::en() { anyhow!("do step 2 (reference) first") } else { anyhow!("сначала выполните шаг 2 (эталон)") })) }
     let backup = c.ramps.get(ti);
     let lin = vcgt_identity();
     c.ramps.set(ti, &lin)?;
-    let ramp = gray_ramp(11);
+    let ramp = gray_ramp(if precise { 33 } else { 11 });
     c.total = ramp.len() * (1 + iters) + patchset("quick").len() + patchset("verify").len();
     let native = Model::build(&c.run(ti, &ramp, &corr, hue::i18n::tr("Этап 1 — изучаю монитор", "Stage 1 — studying the monitor"))?, &|_, v| v).ok_or((if hue::i18n::en() { anyhow!("could not measure the monitor") } else { anyhow!("не удалось измерить монитор") }))?;
     let rw = reference.iter().find(|m| m.rgb == [255; 3]).unwrap().xyz;
+    let gap = Model::build(&reference, &|_, x| x).map(|r| primaries_gap(&r, &native)).unwrap_or(0.0);
     let (warm, tint) = st.lock().unwrap().targets.get(&tm.id).map(|t| (t.warm, t.tint)).unwrap_or((0.0, 0.0));
     let shift = white_shift(rw, warm, tint);
     let sc = lum_scale(&native, rw, &shift);
@@ -210,7 +212,7 @@ fn do_match(c: &mut Ctx, st: &Arc<Mutex<Store>>, ti: usize, tm: &Mon, rname: &st
         c.sh.lock().unwrap().log((if hue::i18n::en() { format!("Pass {}: grey difference from reference ΔE {err:.2}", it + 1) } else { format!("Проход {}: отличие серых от эталона ΔE {err:.2}", it + 1) }));
         let mdl = Model::build(&m, &|ch, x| vcgt_at(&cur, ch, x)).unwrap();
         last = (m, cur);
-        if err <= 1.0 || prev - err < 0.05 { // совпало или улучшать уже нечего — дальше не крутим
+        if err <= if precise { 0.5 } else { 1.0 } || prev - err < if precise { 0.02 } else { 0.05 } { // совпало или улучшать уже нечего — дальше не крутим
             c.total = c.total.saturating_sub(ramp.len() * (iters - it - 1));
             if err > prev { v = prev_v } // предыдущие кривые были лучше
             break;
@@ -219,6 +221,7 @@ fn do_match(c: &mut Ctx, st: &Arc<Mutex<Store>>, ti: usize, tm: &Mon, rname: &st
         prev_v = cur;
         v = compute_vcgt(&reference, &mdl, sc, &shift);
     }
+    let v = apply_manual(&v, &man);
     c.ramps.set(ti, &v)?;
     let fin = c.run(ti, &patchset("quick"), &corr, hue::i18n::tr("Этап 3 — сохраняю профиль", "Stage 3 — saving the profile"))?;
     let fm = Model::build(&fin, &|_, x| x).unwrap();
@@ -228,15 +231,19 @@ fn do_match(c: &mut Ctx, st: &Arc<Mutex<Store>>, ti: usize, tm: &Mon, rname: &st
     let icc = dir.join(format!("HUE_{}.icc", tm.id));
     std::fs::write(&icc, export::icc(&format!("HUE {} -> {}", tm.title, rname), &fm, &v))?;
     std::fs::write(dir.join("calibration.cal"), export::cal(&v))?;
-    std::fs::write(dir.join("ref_to_target_33.cube"), export::cube(&refm, &fm, sc, 33))?;
+    std::fs::write(dir.join("ref_to_target_33.cube"), export::cube_m(&refm, &fm, sc, 33, &man))?;
     let cut = (0..3).map(|ch| 1.0 - v[ch][255] as f64 / 65535.0).fold(0.0, f64::max);
     let mut s = st.lock().unwrap();
     let t = s.targets.entry(tm.id.clone()).or_default();
-    *t = Target { vcgt: v2vec(&v), backup: if t.backup.is_empty() { v2vec(&backup) } else { t.backup.clone() }, scale: sc,
+    *t = Target { manual: man.clone(), gap, final_meas: fin.clone(), vcgt: v2vec(&v), backup: if t.backup.is_empty() { v2vec(&backup) } else { t.backup.clone() }, scale: sc,
         ramp_meas: last.0, ramp_vcgt: v2vec(&last.1), warm, tint, verdict: None, icc: icc.to_string_lossy().into(), date: now() };
     drop(s);
     #[cfg(windows)]
     if c.rig.is_none() { if let Err(e) = hue::win::install_icc(&icc, &tm.device_id) { c.sh.lock().unwrap().log((if hue::i18n::en() { format!("Windows profile not assigned: {e}") } else { format!("Профиль Windows не назначен: {e}") })) } }
+    if gap > 0.015 {
+        return Ok(if hue::i18n::en() { format!("This monitor has a wider gamut than the reference (Δxy {gap:.3}): saturated colours (blue, red) will differ — curves cannot fix that. Best: switch the monitor to its sRGB mode in its menu and match again. Otherwise use hue correction on the “Fine-tune” screen.") }
+            else { format!("У этого монитора охват шире эталона (Δxy {gap:.3}): насыщенные цвета (синий, красный) будут отличаться — кривыми это не исправить. Лучше всего: включите в меню монитора режим sRGB и подгоните заново. Иначе — коррекция оттенков на экране «Доводка».") });
+    }
     Ok(if cut > 0.15 { hue::i18n::tr("Совет: убавьте яркость или цвет кнопками монитора и повторите — так будет плавнее.", "Tip: lower brightness or colour with the monitor buttons and repeat — the result will be smoother.").into() } else { String::new() })
 }
 fn do_verify(c: &mut Ctx, st: &Arc<Mutex<Store>>, ti: usize, tm: &Mon) -> Result<String> {
@@ -267,6 +274,8 @@ struct App {
     vp: HashMap<usize, [f32; 4]>,
     /// Окна патчей, уже поставленные на свой монитор; recenter — вернуть все окна в центр.
     placed: std::collections::HashSet<usize>, recenter: bool,
+    /// Образец на экране «Доводка» и предпросмотр 3D LUT.
+    pattern: [u8; 3], lut_preview: bool,
     #[cfg(windows)] tray: Option<tray_icon::TrayIcon>, frame: u64, hide_pending: bool,
 }
 
@@ -279,7 +288,7 @@ impl App {
         let n = mons.len();
         let mut a = App { store: Arc::new(Mutex::new(store)), sh: Default::default(), targets: (0..n).map(|i| i != refi).collect(), mons, refi, cur: 0, step: 0,
             kind: if cfg!(windows) { SensorKind::Huey } else { SensorKind::Mock }, sensor: Default::default(), sensor_name: String::new(), sensor_ok: false, rig: None,
-            started: Instant::now(), identify: None, visual: false, live: false, web: None, web_open: false, bs: Default::default(), running: Default::default(), hk_tid: 0, vp: HashMap::new(), placed: Default::default(), recenter: false, #[cfg(windows)] tray: None, frame: 0, hide_pending: false };
+            started: Instant::now(), identify: None, visual: false, live: false, web: None, web_open: false, bs: Default::default(), running: Default::default(), hk_tid: 0, vp: HashMap::new(), placed: Default::default(), recenter: false, pattern: [255; 3], lut_preview: false, #[cfg(windows)] tray: None, frame: 0, hide_pending: false };
         a.cur = (0..n).find(|&i| a.targets[i]).unwrap_or(0);
         a.connect();
         for (i, m) in a.mons.iter().enumerate() { a.store.lock().unwrap().bright.mons.entry(m.id.clone()).or_insert(MonBright { managed: i != a.refi, ..Default::default() }); }
@@ -376,14 +385,14 @@ impl App {
         let rv = vec2v(&t.ramp_vcgt);
         let Some(m) = Model::build(&t.ramp_meas, &|ch, x| vcgt_at(&rv, ch, x)) else { return };
         let rw = st.reference.iter().find(|m| m.rgb == [255; 3]).map(|m| m.xyz).unwrap_or(D65);
-        let v = compute_vcgt(&st.reference, &m, t.scale, &white_shift(rw, t.warm, t.tint));
+        let v = apply_manual(&compute_vcgt(&st.reference, &m, t.scale, &white_shift(rw, t.warm, t.tint)), &t.manual);
         let _ = self.ramps().set(self.cur, &v);
         drop(st);
         self.store.lock().unwrap().targets.get_mut(&id).unwrap().vcgt = v2vec(&v);
     }
 }
 
-fn steps() -> [&'static str; 6] { [hue::i18n::tr("Подготовка", "Prepare"), hue::i18n::tr("Эталон", "Reference"), hue::i18n::tr("Подгонка", "Match"), hue::i18n::tr("На глаз", "By eye"), hue::i18n::tr("Готово", "Done"), hue::i18n::tr("☀ Яркость", "☀ Brightness")] }
+fn steps() -> [&'static str; 6] { [hue::i18n::tr("Подготовка", "Prepare"), hue::i18n::tr("Эталон", "Reference"), hue::i18n::tr("Подгонка", "Match"), hue::i18n::tr("Доводка", "Fine-tune"), hue::i18n::tr("Готово", "Done"), hue::i18n::tr("☀ Яркость", "☀ Brightness")] }
 // ================= Дизайн: светлая тема, мягкие карточки, линейная графика, один оранжевый акцент =================
 const ACC: Color32 = Color32::from_rgb(255, 90, 31);      // оранжевый акцент
 const INK: Color32 = Color32::from_rgb(17, 17, 17);       // основной текст и линии
@@ -409,9 +418,9 @@ fn setup_style(ctx: &egui::Context) {
     let mut v = egui::Visuals::light();
     v.panel_fill = Color32::WHITE; v.window_fill = Color32::WHITE; v.extreme_bg_color = CARD; v.faint_bg_color = CARD;
     v.window_corner_radius = 20.into(); v.window_stroke = egui::Stroke::new(1.0, LINE); v.window_shadow = egui::epaint::Shadow { offset: [0, 12], blur: 40, spread: 0, color: Color32::from_black_alpha(28) };
-    v.selection.bg_fill = ACC.gamma_multiply(0.25); v.selection.stroke = egui::Stroke::new(1.5, ACC); v.hyperlink_color = ACC;
+    v.selection.bg_fill = ACC; v.selection.stroke = egui::Stroke::new(1.5, ACC); v.hyperlink_color = ACC;
     for (w, fill) in [(&mut v.widgets.inactive, Color32::from_rgb(236, 236, 233)), (&mut v.widgets.hovered, Color32::from_rgb(226, 226, 222)), (&mut v.widgets.active, Color32::from_rgb(214, 214, 210))] {
-        w.bg_fill = fill; w.weak_bg_fill = fill; w.corner_radius = 255.into(); w.bg_stroke = egui::Stroke::new(1.0, Color32::from_rgb(205, 205, 201)); w.fg_stroke = egui::Stroke::new(1.5, INK);
+        w.bg_fill = fill; w.weak_bg_fill = fill; w.corner_radius = 18.into(); w.bg_stroke = egui::Stroke::new(1.0, Color32::from_rgb(205, 205, 201)); w.fg_stroke = egui::Stroke::new(1.5, INK);
     }
     v.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0, INK); v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, LINE);
     v.widgets.noninteractive.corner_radius = 12.into();
@@ -678,10 +687,15 @@ impl App {
                 hint(ui, hue::i18n::tr("Нажмите «Подогнать», повесьте датчик на серый квадрат на этом мониторе и нажмите «Пуск». Около 5 минут на монитор.", "Press “Match”, place the sensor on the grey square on that monitor and press “Start”. About 5 minutes per monitor."));
                 ui.add_space(10.0);
                 let st = self.store.lock().unwrap().targets.clone();
+                { let mut st = self.store.lock().unwrap();
+                  ui.checkbox(&mut st.precise_match, RichText::new(tr("Точная подгонка — 33 ступени серого, до 5 проходов (дольше, но точнее)", "Precise matching — 33 grey steps, up to 5 passes (slower, more accurate)")).size(15.0)); }
                 card(ui, |ui| {
                 ui.label(mono(tr("Мониторы", "Monitors")));
                 for i in 0..self.mons.len() {
                     if i == self.refi && !synth { continue }
+                    if st.get(&self.mons[i].id).map(|t| t.gap > 0.015).unwrap_or(false) {
+                        ui.label(RichText::new(tr("⚠ Охват шире эталона: синий и красный будут отличаться. Включите в меню этого монитора режим sRGB или используйте «Доводку».", "⚠ Wider gamut than the reference: blue and red will differ. Switch this monitor to sRGB mode in its menu or use “Fine-tune”.")).size(14.0).color(WARN));
+                    }
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(format!("{}. {}", i + 1, self.mons[i].title)).size(18.0));
                         match st.get(&self.mons[i].id).and_then(|t| t.verdict.as_ref()) {
@@ -701,23 +715,7 @@ impl App {
                 ui.add_space(16.0);
                 if big(ui, hue::i18n::tr("Далее  ›", "Next  ›")) { self.step = 3 }
             }
-            3 => {
-                head(ui, hue::i18n::tr("Сравнение на глаз (по желанию)", "Compare by eye (optional)"), self.step);
-                hint(ui, hue::i18n::tr("Если белый на мониторах всё равно чуть отличается — подвиньте ползунки, пока они не станут одинаковыми.", "If the white still differs slightly between monitors, move the sliders until they look the same."));
-                card(ui, |ui| {
-                self.target_pick(ui);
-                ui.checkbox(&mut self.visual, RichText::new(hue::i18n::tr("Показать белые квадраты на обоих мониторах", "Show white squares on both monitors")).size(17.0));
-                let id = self.mons[self.cur].id.clone();
-                let mut ch = false;
-                if let Some(t) = self.store.lock().unwrap().targets.get_mut(&id) {
-                    ch |= ui.add(egui::Slider::new(&mut t.warm, -5.0..=5.0).text(hue::i18n::tr("холоднее ← → теплее", "cooler ← → warmer"))).changed();
-                    ch |= ui.add(egui::Slider::new(&mut t.tint, -5.0..=5.0).text(hue::i18n::tr("розовее ← → зеленее", "pinker ← → greener"))).changed();
-                } else { hint(ui, hue::i18n::tr("Сначала подгоните этот монитор.", "Match this monitor first.")); }
-                if ch { self.visual_update(); self.store.lock().unwrap().save(); }
-                });
-                ui.add_space(16.0);
-                if big(ui, hue::i18n::tr("Далее  ›", "Next  ›")) { self.visual = false; self.step = 4 }
-            }
+            3 => self.finetune_ui(ui, ctx),
             5 => self.bright_screen(ui, ctx),
             _ => {
                 head(ui, hue::i18n::tr("Готово", "Done"), self.step);
@@ -781,7 +779,8 @@ impl App {
     }
     fn patch_windows(&mut self, ctx: &egui::Context) {
         let mut items: Vec<(usize, [u8; 3], String)> = self.sh.lock().unwrap().patches.iter().map(|&(m, c)| (m, c, format!("RGB {} {} {}", c[0], c[1], c[2]))).collect();
-        if self.visual && self.step == 3 { items = vec![(self.refi, [255; 3], hue::i18n::tr("Эталон", "Reference").into()), (self.cur, [255; 3], hue::i18n::tr("Подгоняемый", "Matched monitor").into())] }
+        if self.visual && self.step == 3 { let p = self.pattern; let q = if self.lut_preview { self.lut_rgb(p) } else { p };
+            items = vec![(self.refi, p, hue::i18n::tr("Эталон", "Reference").into()), (self.cur, q, hue::i18n::tr("Подгоняемый", "Matched monitor").into())] }
         if let Some(t) = self.identify {
             if t.elapsed().as_secs() > 3 { self.identify = None } else { items = (0..self.mons.len()).map(|i| (i, [40, 40, 40], format!("{}", i + 1))).collect() }
         }
@@ -911,7 +910,7 @@ fn dev_table(ui: &mut egui::Ui, id: &str, rows: Vec<([u8; 3], String, String)>) 
 fn main() -> eframe::Result {
     let daemon = std::env::args().any(|x| x == "--daemon");
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).expect("icon");
-    let opts = eframe::NativeOptions { viewport: ViewportBuilder::default().with_icon(icon.clone()).with_inner_size([1180.0, 780.0]).with_title(hue::i18n::tr("HUE — одинаковый цвет на всех мониторах", "HUE — the same colour on every monitor")), ..Default::default() };
+    let opts = eframe::NativeOptions { viewport: ViewportBuilder::default().with_icon(icon.clone()).with_inner_size([1180.0, std::env::var("HUE_H").ok().and_then(|v| v.parse().ok()).unwrap_or(780.0)]).with_title(hue::i18n::tr("HUE — одинаковый цвет на всех мониторах", "HUE — the same colour on every monitor")), ..Default::default() };
     eframe::run_native("HUE", opts, Box::new(|cc| {
         setup_style(&cc.egui_ctx);
         #[allow(unused_mut)]
@@ -1253,5 +1252,120 @@ impl App {
         if let Some(sc) = &self.store.lock().unwrap().sensor { if sc.ref_id.starts_with("web:") {
             ui.label(format!("{} {}: {:.1} → {:.1}", tr("Поправка датчика по", "Sensor correction from"), &sc.ref_id[4..], sc.de_before, sc.de_after));
         } }
+    }
+}
+
+// ================= Доводка: ручные кривые (весь экран) и оттенки (3D LUT) =================
+const PATTERNS: [([u8; 3], &str, &str); 8] = [([255, 255, 255], "Белый", "White"), ([128, 128, 128], "Серый 50%", "Grey 50%"), ([26, 26, 26], "Тёмный 10%", "Dark 10%"),
+    ([0, 0, 0], "Чёрный", "Black"), ([255, 0, 0], "Красный", "Red"), ([0, 255, 0], "Зелёный", "Green"), ([0, 0, 255], "Синий", "Blue"), ([224, 172, 140], "Телесный", "Skin")];
+impl App {
+    /// Цвет для цели в предпросмотре LUT: автоматическая подгонка охвата + ручные оттенки.
+    fn lut_rgb(&self, p: [u8; 3]) -> [u8; 3] {
+        let st = self.store.lock().unwrap();
+        let Some(t) = st.targets.get(&self.mons[self.cur].id) else { return p };
+        let (Some(rm), Some(tm)) = (Model::build(&st.reference, &|_, x| x), Model::build(&t.final_meas, &|_, x| x)) else { return p };
+        let x = rm.forward(hue_adjust(p.map(|c| c as f64 / 255.0), &t.manual)).map(|v| v * t.scale);
+        let c = mul(&inv(&tm.m).unwrap_or(I3), [0, 1, 2].map(|k| x[k] - tm.black[k]));
+        [0, 1, 2].map(|ch| (tm.inverse(ch, c[ch].max(0.0)) * 255.0).round() as u8)
+    }
+    fn save_lut(&self) {
+        let st = self.store.lock().unwrap();
+        let id = self.mons[self.cur].id.clone();
+        let Some(t) = st.targets.get(&id) else { return };
+        let (Some(rm), Some(tm)) = (Model::build(&st.reference, &|_, x| x), Model::build(&t.final_meas, &|_, x| x)) else { return };
+        let dir = PathBuf::from(&t.icc).parent().map(|p| p.to_path_buf()).unwrap_or_else(data_dir);
+        let path = dir.join(format!("HUE_{id}_manual_33.cube"));
+        let r = std::fs::write(&path, export::cube_m(&rm, &tm, t.scale, 33, &t.manual));
+        drop(st);
+        self.sh.lock().unwrap().log(match r { Ok(_) => format!("✔ 3D LUT: {}", path.display()), Err(e) => format!("✖ 3D LUT: {e}") });
+    }
+    fn finetune_ui(&mut self, ui: &mut egui::Ui, _ctx: &egui::Context) {
+        head(ui, tr("Доводка (по желанию)", "Fine-tune (optional)"), self.step);
+        hint(ui, tr("Если после подгонки монитор всё ещё отличается от эталона — поправьте вручную, сравнивая образцы на обоих экранах.", "If the monitor still differs from the reference after matching, adjust it by hand while comparing samples on both screens."));
+        card(ui, |ui| {
+            self.target_pick(ui);
+            ui.checkbox(&mut self.visual, RichText::new(tr("Показать образец на эталоне и на этом мониторе", "Show the sample on the reference and on this monitor")).size(15.5));
+            ui.label(mono(tr("Образец", "Sample")));
+            ui.horizontal_wrapped(|ui| {
+                for (c, ru, en) in PATTERNS {
+                    let sel = self.pattern == c;
+                    let (r, resp) = ui.allocate_exact_size(egui::vec2(92.0, 56.0), egui::Sense::click());
+                    let p = ui.painter();
+                    p.rect_filled(r, 12.0, Color32::WHITE);
+                    p.rect_stroke(r, 12.0, egui::Stroke::new(if sel { 2.0f32 } else { 1.0 }, if sel { ACC } else { LINE }), egui::StrokeKind::Inside);
+                    p.rect_filled(egui::Rect::from_min_size(r.min + egui::vec2(10.0, 10.0), egui::vec2(20.0, 20.0)), 4.0, Color32::from_rgb(c[0], c[1], c[2]));
+                    p.text(r.min + egui::vec2(10.0, 40.0), egui::Align2::LEFT_CENTER, tr(ru, en), egui::FontId::proportional(13.0), INK);
+                    if resp.clicked() { self.pattern = c; self.visual = true; }
+                }
+            });
+        });
+        let id = self.mons[self.cur].id.clone();
+        let has = self.store.lock().unwrap().targets.contains_key(&id);
+        if !has { ui.add_space(10.0); card(ui, |ui| hint(ui, tr("Сначала подгоните этот монитор на шаге «Подгонка».", "Match this monitor first on the “Match” step."))); return; }
+        let gap = self.store.lock().unwrap().targets.get(&id).map(|t| t.gap).unwrap_or(0.0);
+        if gap > 0.015 {
+            ui.add_space(10.0);
+            card(ui, |ui| {
+                ui.label(RichText::new(tr("Охват этого монитора шире эталона", "This monitor’s gamut is wider than the reference")).font(sb(17.0)).color(WARN));
+                hint(ui, &if hue::i18n::en() { format!("Its primaries differ by Δxy {gap:.3}. That is why blue looks violet and red looks orange: brightness curves change only lightness and white balance, not the hue of saturated colours.") }
+                    else { format!("Основные цвета отличаются на Δxy {gap:.3}. Поэтому синий уходит в фиолетовый, а красный — в оранжевый: кривые яркости меняют только светлоту и баланс белого, но не оттенок насыщенных цветов.") });
+                hint(ui, tr("1. Лучший вариант: включите в меню монитора режим sRGB (или «sRGB emulation») и подгоните его заново.\n2. Для Nuke / Resolve: возьмите 3D LUT ниже — он исправляет и оттенки.\n3. На весь экран Windows: загрузите этот 3D LUT в бесплатную программу dwm_lut (github.com/ledoge/dwm_lut).",
+                    "1. Best: switch the monitor to its sRGB (or “sRGB emulation”) mode in its menu and match it again.\n2. For Nuke / Resolve: use the 3D LUT below — it fixes hues too.\n3. For the whole Windows desktop: load this 3D LUT into the free dwm_lut app (github.com/ledoge/dwm_lut)."));
+            });
+        }
+        let mut changed = false;
+        ui.add_space(10.0);
+        card(ui, |ui| {
+            ui.label(mono(tr("Кривые — действуют на весь экран сразу", "Curves — apply to the whole screen at once")));
+            let mut st = self.store.lock().unwrap();
+            let t = st.targets.get_mut(&id).unwrap();
+            let m = &mut t.manual;
+            changed |= ui.add(egui::Slider::new(&mut m.white, 0.5..=1.0).text(tr("Яркость белого", "White level"))).changed();
+            changed |= ui.add(egui::Slider::new(&mut m.black, 0.0..=0.1).text(tr("Уровень чёрного (светлее →)", "Black level (lighter →)"))).changed();
+            changed |= ui.add(egui::Slider::new(&mut m.gamma, 0.7..=1.4).text(tr("Контраст средних тонов (← светлее · темнее →)", "Midtone contrast (← lighter · darker →)"))).changed();
+            ui.add_space(4.0);
+            ui.label(mono(tr("Баланс в светах", "Highlights balance")));
+            for (i, n) in ["R", "G", "B"].iter().enumerate() { changed |= ui.add(egui::Slider::new(&mut m.gain[i], 0.8..=1.0).text(*n)).changed(); }
+            ui.label(mono(tr("Баланс в тенях", "Shadows balance")));
+            for (i, n) in ["R", "G", "B"].iter().enumerate() { changed |= ui.add(egui::Slider::new(&mut m.lift[i], 0.0..=0.05).text(*n)).changed(); }
+            ui.label(mono(tr("Белая точка", "White point")));
+            changed |= ui.add(egui::Slider::new(&mut t.warm, -5.0..=5.0).text(tr("холоднее ← → теплее", "cooler ← → warmer"))).changed();
+            changed |= ui.add(egui::Slider::new(&mut t.tint, -5.0..=5.0).text(tr("розовее ← → зеленее", "pinker ← → greener"))).changed();
+            if pill(ui, tr("Сбросить кривые", "Reset curves")) { let h = (t.manual.hue, t.manual.sat); t.manual = Manual { hue: h.0, sat: h.1, ..Default::default() }; t.warm = 0.0; t.tint = 0.0; changed = true; }
+        });
+        if changed { self.visual_update(); self.store.lock().unwrap().save(); }
+        ui.add_space(10.0);
+        card(ui, |ui| {
+            ui.label(mono(tr("Оттенки — только в 3D LUT (Nuke, Resolve, dwm_lut)", "Hues — 3D LUT only (Nuke, Resolve, dwm_lut)")));
+            ui.checkbox(&mut self.lut_preview, RichText::new(tr("Предпросмотр LUT на подгоняемом мониторе", "Preview the LUT on the matched monitor")).size(15.0));
+            let names: [(&str, &str); 6] = [
+                (tr("Красный", "Red"), tr("розовее ← → оранжевее", "pinker ← → more orange")),
+                (tr("Жёлтый", "Yellow"), tr("оранжевее ← → зеленее", "more orange ← → greener")),
+                (tr("Зелёный", "Green"), tr("желтее ← → голубее", "yellower ← → more cyan")),
+                (tr("Голубой", "Cyan"), tr("зеленее ← → синее", "greener ← → bluer")),
+                (tr("Синий", "Blue"), tr("голубее ← → фиолетовее", "more cyan ← → more violet")),
+                (tr("Пурпурный", "Magenta"), tr("фиолетовее ← → краснее", "more violet ← → redder")),
+            ];
+            let mut lut_changed = false;
+            let mut st = self.store.lock().unwrap();
+            let m = &mut st.targets.get_mut(&id).unwrap().manual;
+            egui::Grid::new("hues").num_columns(3).spacing([16.0, 8.0]).show(ui, |ui| {
+                ui.label(""); ui.label(mono(tr("оттенок, °", "hue, °"))); ui.label(mono(tr("насыщенность", "saturation"))); ui.end_row();
+                for k in 0..6 {
+                    ui.label(RichText::new(names[k].0).size(15.0)).on_hover_text(names[k].1);
+                    lut_changed |= ui.add(egui::Slider::new(&mut m.hue[k], -30.0..=30.0).text(names[k].1)).changed();
+                    lut_changed |= ui.add(egui::Slider::new(&mut m.sat[k], -0.5..=0.5).show_value(true)).changed();
+                    ui.end_row();
+                }
+            });
+            if pill(ui, tr("Сбросить оттенки", "Reset hues")) { m.hue = [0.0; 6]; m.sat = [0.0; 6]; lut_changed = true; }
+            drop(st);
+            if lut_changed { self.store.lock().unwrap().save(); }
+            ui.add_space(6.0);
+            if big(ui, tr("Сохранить 3D LUT", "Save 3D LUT")) { self.save_lut() }
+            ui.label(RichText::new(tr("Файл .cube (33³) — в папке сессии этого монитора. В Nuke: Vectorfield / OCIOFileTransform на вьюере; в Resolve: Monitor LUT; на весь экран Windows: dwm_lut.", "A .cube (33³) file in this monitor’s session folder. Nuke: Vectorfield / OCIOFileTransform on the viewer; Resolve: Monitor LUT; whole Windows desktop: dwm_lut.")).size(13.0).color(MUTED));
+        });
+        ui.add_space(16.0);
+        if big(ui, hue::i18n::tr("Далее  ›", "Next  ›")) { self.visual = false; self.step = 4 }
     }
 }
