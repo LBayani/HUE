@@ -95,9 +95,11 @@ impl Ramps {
     }
 }
 
-struct Ctx { web: Option<Arc<Mutex<hue::web::WebState>>>, total: usize, done: usize, armed: bool, sh: Arc<Mutex<Sh>>, sensor: Box<dyn Sensor>, ramps: Ramps, rig: Option<Arc<Mutex<Rig>>>, ui: egui::Context, delay: u64, undo_ddc: Vec<(usize, String, u32)> }
+struct Ctx { web: Option<Arc<Mutex<hue::web::WebState>>>, total: usize, done: usize, armed: bool, sh: Arc<Mutex<Sh>>, sensor: Box<dyn Sensor>, ramps: Ramps, rig: Option<Arc<Mutex<Rig>>>, ui: egui::Context, delay: u64, undo_ddc: Vec<(usize, String, u32)>, opened: std::cell::Cell<Option<(usize, Instant)>> }
 impl Ctx {
     fn show(&self, items: Vec<(usize, [u8; 3])>) {
+        // окно на этом мониторе только что появилось — ему нужно время встать на место (под датчик)
+        match items.last() { Some(&(m, _)) => { if self.opened.get().map(|x| x.0) != Some(m) { self.opened.set(Some((m, Instant::now()))) } } None => self.opened.set(None) }
         if let Some(r) = &self.rig { r.lock().unwrap().shown = items.last().copied() }
         if let Some(w) = &self.web { w.lock().unwrap().set(items.iter().find(|x| x.0 == WEB).map(|x| x.1)) }
         self.sh.lock().unwrap().patches = items;
@@ -118,6 +120,7 @@ impl Ctx {
             let t = Instant::now();
             while self.sh.lock().unwrap().drawn != Some((mon, rgb)) && t.elapsed() < Duration::from_millis(1500) { std::thread::sleep(Duration::from_millis(5)) }
             std::thread::sleep(Duration::from_millis(20)); // кадр дошёл до монитора
+            if let Some((m, t0)) = self.opened.get().filter(|x| x.0 == mon) { let _ = m; let e = t0.elapsed(); if e < Duration::from_millis(1200) { std::thread::sleep(Duration::from_millis(1200) - e) } }
         }
         std::thread::sleep(Duration::from_millis(self.delay));
     }
@@ -298,6 +301,27 @@ fn do_match(c: &mut Ctx, st: &Arc<Mutex<Store>>, ti: usize, tm: &Mon, rname: &st
     }
     Ok(if cut > 0.15 { hue::i18n::tr("Совет: убавьте яркость или цвет кнопками монитора и повторите — так будет плавнее.", "Tip: lower brightness or colour with the monitor buttons and repeat — the result will be smoother.").into() } else { String::new() })
 }
+/// Проверка, что Windows действительно применила профиль с матрицей MHC2: белый при нейтральных кривых видеокарты
+/// должен совпасть с белым после подгонки. Если нет (драйвер не поддерживает, выключено управление цветом) —
+/// возвращаемся к обычному профилю и кривым видеокарты, чтобы монитор не остался без коррекции.
+fn check_mhc2(c: &mut Ctx, st: &Arc<Mutex<Store>>, ti: usize, tm: &Mon) -> Result<Option<String>> {
+    let (corr, t) = { let s = st.lock().unwrap(); (s.corr(), s.targets.get(&tm.id).cloned()) };
+    let Some(t) = t else { return Ok(None) };
+    if !(t.gamut_on && t.gamut_m.is_some()) || c.rig.is_some() { return Ok(None) }
+    let Some(fw) = t.final_meas.iter().find(|m| m.rgb == [255; 3]).map(|m| xyz_to_xy(m.xyz)) else { return Ok(None) };
+    c.ramps.set(ti, &vcgt_identity())?;
+    std::thread::sleep(Duration::from_millis(1500)); // Windows применяет новый профиль не мгновенно
+    let m = c.run(ti, &[[255; 3]], &corr, tr("Проверяю, что Windows применила матрицу охвата", "Checking that Windows applied the gamut matrix"))?;
+    let w = xyz_to_xy(m[0].xyz);
+    let d = (w[0] - fw[0]).hypot(w[1] - fw[1]);
+    if d <= 0.004 { return Ok(None) }
+    // не применилась: обычный профиль + кривые видеокарты
+    { let mut s = st.lock().unwrap(); if let Some(t) = s.targets.get_mut(&tm.id) { t.gamut_on = false } s.save(); }
+    c.ramps.set(ti, &vec2v(&t.vcgt))?;
+    #[cfg(windows)] { let _ = hue::win::install_icc(std::path::Path::new(&t.icc), &tm.device_id); }
+    Ok(Some(if hue::i18n::en() { format!("Windows did not apply the gamut matrix (MHC2) on this monitor (white moved by Δxy {d:.3}), so HUE switched back to the normal profile with graphics-card curves: greys and white match, saturated colours stay wider than the reference. To try MHC2, turn on “Automatically manage color for apps” for this display and switch “Automatic gamut matching” on in “Fine-tune”; otherwise use the monitor's sRGB mode.") }
+        else { format!("Windows не применила матрицу охвата (MHC2) на этом мониторе (белый сместился на Δxy {d:.3}), поэтому HUE вернул обычный профиль с кривыми видеокарты: серые и белый совпадают, насыщенные цвета остаются шире эталона. Чтобы попробовать MHC2, включите для этого дисплея «Автоматически управлять цветом для приложений» и включите «Автоподгонку охвата» в «Доводке»; иначе — режим sRGB в меню монитора.") }))
+}
 fn do_verify(c: &mut Ctx, st: &Arc<Mutex<Store>>, ti: usize, tm: &Mon) -> Result<String> {
     let (corr, reference, t) = { let s = st.lock().unwrap(); (s.corr(), s.reference.clone(), s.targets.get(&tm.id).cloned()) };
     let t = t.ok_or(if hue::i18n::en() { anyhow!("monitor is not matched yet") } else { anyhow!("монитор ещё не подогнан") })?;
@@ -412,7 +436,7 @@ impl App {
         let (sh, slot, store) = (self.sh.clone(), self.sensor.clone(), self.store.clone());
         let mut sensor = sensor;
         sensor.set_integration(if store.lock().unwrap().precise { 1.0 } else { 0.2 });
-        let mut c = Ctx { web: self.web.as_ref().map(|w| w.state.clone()), total: 0, done: 0, armed: false, sh: sh.clone(), sensor, ramps: self.ramps(), rig: self.rig.clone(), ui: ui.clone(), delay: store.lock().unwrap().delay_ms, undo_ddc: vec![] };
+        let mut c = Ctx { web: self.web.as_ref().map(|w| w.state.clone()), total: 0, done: 0, armed: false, sh: sh.clone(), sensor, ramps: self.ramps(), rig: self.rig.clone(), ui: ui.clone(), delay: store.lock().unwrap().delay_ms, undo_ddc: vec![], opened: Default::default() };
         let n_mons = self.mons.len();
         let ramp0: Vec<Vcgt> = (0..n_mons).map(|i| c.ramps.get(i)).collect();
         std::thread::spawn(move || {
@@ -454,7 +478,8 @@ impl App {
     fn start_match(&self, ui: &egui::Context, i: usize) {
         let (tm, rn) = (self.mons[i].clone(), self.mons[self.refi].title.clone());
         self.job(ui, hue::i18n::tr("Монитор подогнан", "Monitor matched"), move |c, st| {
-            let tip = do_match(c, st, i, &tm, &rn)?;
+            let mut tip = do_match(c, st, i, &tm, &rn)?;
+            if let Some(note) = check_mhc2(c, st, i, &tm)? { tip = note }
             let g = do_verify(c, st, i, &tm)?;
             Ok(if hue::i18n::en() { format!("Result: {g}. {tip}") } else { format!("Результат: {g}. {tip}") })
         });
